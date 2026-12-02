@@ -90,8 +90,46 @@ func cipScore(v any) string {
 		return strings.ToLower(strings.TrimSpace(s))
 	case float64:
 		return map[int]string{1: "safe", 2: "low", 3: "moderate", 4: "dangerous", 5: "critical"}[int(s)]
+	case map[string]any:
+		// domain_score can be an object: {"score": "Low", "score_num": 1, "score_percentage": 10}
+		for _, k := range []string{"score", "score_num", "domain_score"} {
+			if r := cipScore(s[k]); r != "" {
+				return r
+			}
+		}
+	case []any:
+		for _, x := range s {
+			if r := cipScore(x); r != "" {
+				return r
+			}
+		}
 	}
 	return ""
+}
+
+// cipNum reads a number given as a number, a string ("72", "72 %") or an object ({"prob": 72}).
+func cipNum(v any) float64 {
+	switch t := v.(type) {
+	case float64:
+		return t
+	case string:
+		f, _ := strconv.ParseFloat(strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(t, "%", ""), ",", ".")), 64)
+		return f
+	case map[string]any:
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if _, ok := t[k].(bool); !ok {
+				if f := cipNum(t[k]); f != 0 {
+					return f
+				}
+			}
+		}
+	}
+	return 0
 }
 
 // cipLevel maps a Criminal IP score to the Netshot levels.
@@ -119,20 +157,18 @@ func worse(a, b string) string {
 // and the inbound score, what is aimed at it).
 func cipIP(ctx context.Context, ip, key string) (string, string, error) {
 	var res struct {
-		Score struct {
-			Inbound  any `json:"inbound"`
-			Outbound any `json:"outbound"`
-		} `json:"score"`
-		Issues      map[string]any `json:"issues"`
-		AbuseCount  int            `json:"abuse_record_count"`
-		Representat string         `json:"representative_domain"`
+		Score       map[string]any `json:"score"`
+		Issues      any            `json:"issues"`
+		AbuseCount  any            `json:"abuse_record_count"`
+		Representat any            `json:"representative_domain"`
 	}
 	if err := cipGet(ctx, "/v1/feature/ip/suspicious-info", url.Values{"ip": {ip}}, key, &res); err != nil {
 		return "", "", err
 	}
-	in, out := cipScore(res.Score.Inbound), cipScore(res.Score.Outbound)
+	in, out := cipScore(res.Score["inbound"]), cipScore(res.Score["outbound"])
 	var tags []string
-	for k, v := range res.Issues {
+	issues, _ := res.Issues.(map[string]any)
+	for k, v := range issues {
 		if b, ok := v.(bool); ok && b {
 			tags = append(tags, strings.TrimPrefix(k, "is_"))
 		}
@@ -142,8 +178,8 @@ func cipIP(ctx context.Context, ip, key string) (string, string, error) {
 	if len(tags) > 0 {
 		parts = append(parts, strings.Join(tags, ", "))
 	}
-	if res.AbuseCount > 0 {
-		parts = append(parts, fmt.Sprintf("%d signalement(s) d'abus", res.AbuseCount))
+	if n := int(cipNum(res.AbuseCount)); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d signalement(s) d'abus", n))
 	}
 	return strings.Join(parts, " ; "), worse(cipLevel(out), cipLevel(in)), nil
 }
@@ -197,35 +233,24 @@ func cipDomain(ctx context.Context, domain, key string) (string, string, error) 
 			return "", "", ctx.Err()
 		}
 	}
+	// every field is read loosely: the API gives some as a word, a number or an object
 	var rep struct {
 		Data struct {
-			DomainScore    string `json:"domain_score"`
-			Classification struct {
-				DomainType any     `json:"domain_type"`
-				DGAScore   float64 `json:"dga_score"`
-			} `json:"classification"`
-			Summary struct {
-				PhishingProb float64 `json:"url_phishing_prob"`
-				FakeHTTPS    bool    `json:"fake_https_url"`
-				Punycode     bool    `json:"punycode"`
-				Overlong     bool    `json:"overlong_domain"`
-				SymbolURL    bool    `json:"symbol_url"`
-				Abuse        struct {
-					Critical  int `json:"critical"`
-					Dangerous int `json:"dangerous"`
-					Moderate  int `json:"moderate"`
-				} `json:"abuse_record"`
-			} `json:"summary"`
+			DomainScore    any `json:"domain_score"`
+			Classification any `json:"classification"`
+			Summary        any `json:"summary"`
 		} `json:"data"`
 	}
 	if err := cipGet(ctx, "/v1/domain/lite/report/"+url.PathEscape(id), nil, key, &rep); err != nil {
 		return "", "", err
 	}
 	d := rep.Data
-	score := strings.ToLower(d.DomainScore)
+	cls, _ := d.Classification.(map[string]any)
+	summ, _ := d.Summary.(map[string]any)
+	score := cipScore(d.DomainScore)
 	level := cipLevel(score)
-	parts := []string{"score du domaine " + orDash(d.DomainScore)}
-	types := cipTypes(d.Classification.DomainType)
+	parts := []string{"score du domaine " + orDash(score)}
+	types := cipTypes(cls["domain_type"])
 	for _, t := range types {
 		if t == "malware" || t == "phishing" {
 			level = worse(level, "critique")
@@ -234,20 +259,21 @@ func cipDomain(ctx context.Context, domain, key string) (string, string, error) 
 	if len(types) > 0 {
 		parts = append(parts, "catégorie "+strings.Join(types, ", "))
 	}
-	if p := d.Summary.PhishingProb; p > 0 {
+	if p := cipNum(summ["url_phishing_prob"]); p > 0 {
 		parts = append(parts, fmt.Sprintf("probabilité de phishing %.0f %%", p))
 		if p >= 70 {
 			level = worse(level, "haute")
 		}
 	}
-	if d.Summary.FakeHTTPS {
+	if b, _ := summ["fake_https_url"].(bool); b {
 		parts, level = append(parts, "faux lien https"), worse(level, "haute")
 	}
-	if d.Summary.Punycode {
+	if b, _ := summ["punycode"].(bool); b {
 		parts = append(parts, "punycode")
 	}
-	if a := d.Summary.Abuse; a.Critical+a.Dangerous+a.Moderate > 0 {
-		parts = append(parts, fmt.Sprintf("IP liées signalées : %d critique(s), %d dangereuse(s), %d modérée(s)", a.Critical, a.Dangerous, a.Moderate))
+	ab, _ := summ["abuse_record"].(map[string]any)
+	if c, dg, m := int(cipNum(ab["critical"])), int(cipNum(ab["dangerous"])), int(cipNum(ab["moderate"])); c+dg+m > 0 {
+		parts = append(parts, fmt.Sprintf("IP liées signalées : %d critique(s), %d dangereuse(s), %d modérée(s)", c, dg, m))
 	}
 	return strings.Join(parts, " ; "), level, nil
 }
@@ -264,7 +290,13 @@ func cipTypes(v any) []string {
 		}
 	case []any:
 		for _, x := range t {
-			out = append(out, cipTypes(fmt.Sprint(x))...)
+			out = append(out, cipTypes(x)...)
+		}
+	case map[string]any:
+		for _, k := range []string{"type", "name", "domain_type"} {
+			if t[k] != nil {
+				return cipTypes(t[k])
+			}
 		}
 	}
 	return out

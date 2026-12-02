@@ -96,3 +96,22 @@ func TestCriminalIP(t *testing.T) {
 		t.Error("no key: no lookup")
 	}
 }
+
+// The API can give domain_score as an object, numbers as strings and domain_type as a list of objects.
+func TestCriminalIPLooseFields(t *testing.T) {
+	if got := cipScore(map[string]any{"score": "Critical", "score_num": 5.0}); got != "critical" {
+		t.Errorf("score objet : %q", got)
+	}
+	if got := cipScore(map[string]any{"score_num": 4.0}); got != "dangerous" {
+		t.Errorf("score_num : %q", got)
+	}
+	if got := cipNum("72 %"); got != 72 {
+		t.Errorf("cipNum : %v", got)
+	}
+	if got := cipNum(map[string]any{"prob": 80.0}); got != 80 {
+		t.Errorf("cipNum objet : %v", got)
+	}
+	if got := cipTypes([]any{map[string]any{"type": "Phishing"}, map[string]any{"type": "none"}}); len(got) != 1 || got[0] != "phishing" {
+		t.Errorf("cipTypes : %v", got)
+	}
+}
