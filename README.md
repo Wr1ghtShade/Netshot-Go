@@ -509,7 +509,7 @@ peu de trafic Microsoft de fond par le proxy : il apparaît dans Burp.
 
 ## 📊 Résultats
 
-- un PNG par service et par user agent : `<hôte>_<port>_<http|https>[_<ua>].png` ;
+- un PNG par service et par user agent, dans le sous-dossier `captures/` : `captures/<hôte>_<port>_<http|https>[_<ua>].png` (rapports, CSV, JSON et Excel restent à la racine du dossier du scan) ;
 - `report.html` : captures groupées par `hôte:port`. Un badge orange signale les services dont
   la réponse change selon l'UA (code HTTP, titre, redirection, échec, taille de page qui varie
   de plus de 20 %). Une case à cocher n'affiche que ces services. Une barre de filtres reste en

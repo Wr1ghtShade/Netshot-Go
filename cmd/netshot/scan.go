@@ -103,6 +103,9 @@ type Callbacks struct {
 }
 
 // findBrowser returns the Edge or Chrome executable to drive.
+// capturesDir holds the screenshots; reports, CSV and JSON stay at the root of the scan folder.
+const capturesDir = "captures"
+
 func findBrowser(explicit string) (string, error) {
 	if explicit != "" {
 		if _, err := os.Stat(explicit); err != nil {
@@ -367,7 +370,7 @@ func capture(stopCtx, browserCtx context.Context, opt Options, ws *webState, ua 
 	if ws != nil {
 		info.PHash = screenshotHash(png)
 	}
-	info.URL, info.Title, info.FinalURL, info.Size, info.File, info.Status = url, title, final, size, filepath.Base(outFile), status
+	info.URL, info.Title, info.FinalURL, info.Size, info.File, info.Status = url, title, final, size, capturesDir+"/"+filepath.Base(outFile), status
 	return info, nil
 }
 
@@ -485,7 +488,7 @@ func Run(ctx context.Context, hosts []string, opt Options, cb Callbacks) ([]Resu
 	if opt.Analyze || opt.Dirs != nil || opt.Files != nil || opt.WAFProbe {
 		ws = newWebState(opt.Proxy, opt.PageTimeout)
 	}
-	if err := os.MkdirAll(opt.Output, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(opt.Output, capturesDir), 0o755); err != nil {
 		return nil, err
 	}
 	logf("Browser: %s", browser)
@@ -750,7 +753,7 @@ func scanService(ctx, browserCtx context.Context, opt Options, ws *webState, lim
 				return
 			}
 			url := buildURL(host, port, scheme)
-			out := filepath.Join(opt.Output, fmt.Sprintf("%s_%d_%s%s.png", safeName(host), port, scheme, suffix))
+			out := filepath.Join(opt.Output, capturesDir, fmt.Sprintf("%s_%d_%s%s.png", safeName(host), port, scheme, suffix))
 			r, err := capture(ctx, browserCtx, opt, analysis, ua, host, port, url, out)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -843,7 +846,7 @@ func scanService(ctx, browserCtx context.Context, opt Options, ws *webState, lim
 			}
 			p := strings.Trim(strings.TrimPrefix(u, serviceRoot(u)), "/")
 			scheme := strings.SplitN(u, ":", 2)[0]
-			out := filepath.Join(opt.Output, fmt.Sprintf("%s_%d_%s_dir_%s.png", safeName(host), port, scheme, safeName(p)))
+			out := filepath.Join(opt.Output, capturesDir, fmt.Sprintf("%s_%d_%s_dir_%s.png", safeName(host), port, scheme, safeName(p)))
 			r, err := capture(ctx, browserCtx, opt, analysis, UA{Name: "default", Value: baseUA}, host, port, u, out)
 			if err != nil {
 				logf("[dir] %s  liste de fichiers, capture impossible (%s)", u, truncate(firstLine(err), 120))

@@ -1222,7 +1222,7 @@ events.onmessage = ev => {
   } else if (type === "shot") {
     previewFile = data.file;
     const img = $("preview");
-    img.src = "files/" + encodeURIComponent(data.file) + "?t=" + Date.now();
+    img.src = "files/" + data.file.split("/").map(encodeURIComponent).join("/") + "?t=" + Date.now();
     img.style.display = "block";
     $("preview-box").querySelector("span").style.display = "none";
     $("preview-info").textContent = `${data.url}  [${data.status}]  ${data.title}  - UA : ${data.ua}`;
