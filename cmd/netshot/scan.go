@@ -421,80 +421,107 @@ func Run(ctx context.Context, hosts []string, opt Options, cb Callbacks) ([]Resu
 			return nil, nil
 		}
 	}
-	var cloud *CloudReport
-	webOnly := map[string]bool{}
-	if opt.Cloud && ctx.Err() == nil {
-		var full, web []string
-		cloud, full, web = discoverCloud(ctx, hosts, logf)
-		if opt.CloudTargets {
-			added := append(append([]string{}, full...), web...)
-			if !opt.Exclusions.empty() {
-				added = opt.Exclusions.filter(added, logf)
-			}
-			for _, h := range added {
-				if containsStr(web, h) {
-					webOnly[h] = true
+	// discovery: cloud footprint and certificate / organisation pivot. The names found are only added
+	// with -add-discovered; otherwise (default) it runs in the background while the captures start,
+	// instead of delaying them by up to a minute or more.
+	discovery := func(hosts []string) (adds []string, webOnly map[string]bool, cloud *CloudReport, ext *Extra, ownDomains []string) {
+		webOnly = map[string]bool{}
+		if opt.Cloud && ctx.Err() == nil {
+			var full, web []string
+			cloud, full, web = discoverCloud(ctx, hosts, logf)
+			if opt.CloudTargets {
+				added := append(append([]string{}, full...), web...)
+				if !opt.Exclusions.empty() {
+					added = opt.Exclusions.filter(added, logf)
 				}
-				hosts = append(hosts, h)
+				for _, h := range added {
+					if containsStr(web, h) {
+						webOnly[h] = true
+					}
+					adds = append(adds, h)
+				}
+				if len(cloud.Added) > 0 {
+					logf("[cloud] %d cible(s) ajoutée(s) au scan : %s", len(cloud.Added), strings.Join(cloud.Added, ", "))
+				}
+			} else {
+				// default: a discovery is not a scope; listed in the report, never scanned
+				cloud.Candidates, cloud.Added = cloud.Added, nil
 			}
-			if len(cloud.Added) > 0 {
-				logf("[cloud] %d cible(s) ajoutée(s) au scan : %s", len(cloud.Added), strings.Join(cloud.Added, ", "))
-			}
-		} else {
-			// default: a discovery is not a scope; listed in the report, never scanned
-			cloud.Candidates, cloud.Added = cloud.Added, nil
 		}
+		ext = &Extra{}
+		if cloud != nil && len(cloud.Own) > 0 {
+			ownDomains = cloud.Own
+		} else {
+			ownDomains = cloudDomains(hosts)
+		}
+		if opt.Pivot && ctx.Err() == nil {
+			own := map[string]bool{}
+			for _, d := range ownDomains {
+				own[d] = true
+			}
+			var added []string
+			if !opt.Stealth { // stealth: no extra handshake on the targets
+				added = certPivot(ctx, opt.Proxy, append(append([]string{}, hosts...), adds...), own, ext, logf)
+			}
+			known := map[string]bool{}
+			for _, h := range append(append(append([]string{}, hosts...), adds...), added...) {
+				known[strings.ToLower(h)] = true
+			}
+			added = append(added, orgPivot(ctx, own, known, ext, logf)...)
+			ownDomains = ownDomains[:0:0]
+			for d := range own {
+				ownDomains = append(ownDomains, d)
+			}
+			sort.Strings(ownDomains)
+			if opt.CloudTargets {
+				if !opt.Exclusions.empty() && len(added) > 0 {
+					added = opt.Exclusions.filter(added, logf)
+				}
+				adds = append(adds, added...)
+			} else {
+				for i := range ext.CertNames {
+					ext.CertNames[i].Candidate, ext.CertNames[i].Added = ext.CertNames[i].Added, false
+				}
+			}
+		}
+		if !opt.CloudTargets {
+			n := len(ext.OrgDomains)
+			if cloud != nil {
+				n += len(cloud.Candidates)
+			}
+			for _, p := range ext.CertNames {
+				if p.Candidate {
+					n++
+				}
+			}
+			if n > 0 {
+				logf("[découverte] %d cible(s) découverte(s), non scannées (hors périmètre tant que non confirmées) : voir le rapport. Option « Ajouter les découvertes au scan » / -add-discovered pour les scanner.", n)
+			}
+		}
+		return
 	}
-	ext := &Extra{}
-	var ownDomains []string
-	if cloud != nil && len(cloud.Own) > 0 {
-		ownDomains = cloud.Own
+	var (
+		cloud      *CloudReport
+		ext        *Extra
+		ownDomains []string
+		webOnly    map[string]bool
+		background chan struct{}
+	)
+	if opt.CloudTargets {
+		var adds []string
+		adds, webOnly, cloud, ext, ownDomains = discovery(hosts)
+		hosts = append(hosts, adds...)
 	} else {
-		ownDomains = cloudDomains(hosts)
-	}
-	if opt.Pivot && ctx.Err() == nil {
-		own := map[string]bool{}
-		for _, d := range ownDomains {
-			own[d] = true
+		webOnly = map[string]bool{}
+		if opt.Cloud || opt.Pivot {
+			logf("[découverte] empreinte cloud et pivot lancés en arrière-plan, les captures démarrent tout de suite")
 		}
-		var added []string
-		if !opt.Stealth { // stealth: no extra handshake on the targets
-			added = certPivot(ctx, opt.Proxy, hosts, own, ext, logf)
-		}
-		known := map[string]bool{}
-		for _, h := range append(append([]string{}, hosts...), added...) {
-			known[strings.ToLower(h)] = true
-		}
-		added = append(added, orgPivot(ctx, own, known, ext, logf)...)
-		ownDomains = ownDomains[:0:0]
-		for d := range own {
-			ownDomains = append(ownDomains, d)
-		}
-		sort.Strings(ownDomains)
-		if opt.CloudTargets {
-			if !opt.Exclusions.empty() && len(added) > 0 {
-				added = opt.Exclusions.filter(added, logf)
-			}
-			hosts = append(hosts, added...)
-		} else {
-			for i := range ext.CertNames {
-				ext.CertNames[i].Candidate, ext.CertNames[i].Added = ext.CertNames[i].Added, false
-			}
-		}
-	}
-	if !opt.CloudTargets {
-		n := len(ext.OrgDomains)
-		if cloud != nil {
-			n += len(cloud.Candidates)
-		}
-		for _, p := range ext.CertNames {
-			if p.Candidate {
-				n++
-			}
-		}
-		if n > 0 {
-			logf("[découverte] %d cible(s) découverte(s), non scannées (hors périmètre tant que non confirmées) : voir le rapport. Option « Ajouter les découvertes au scan » / -add-discovered pour les scanner.", n)
-		}
+		background = make(chan struct{})
+		snapshot := append([]string{}, hosts...)
+		go func() {
+			defer close(background)
+			_, _, cloud, ext, ownDomains = discovery(snapshot)
+		}()
 	}
 	var extra []string
 	if opt.Proxy != nil {
@@ -610,6 +637,17 @@ feed:
 	close(stopProgress)
 	if cb.Progress != nil {
 		cb.Progress(total, total, len(results))
+	}
+	if background != nil {
+		select {
+		case <-background:
+		default:
+			logf("[découverte] fin de l'empreinte cloud et du pivot…")
+			<-background
+		}
+	}
+	if ext == nil {
+		ext = &Extra{}
 	}
 
 	var exposures []*Exposure
