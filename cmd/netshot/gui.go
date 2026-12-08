@@ -60,6 +60,7 @@ type startRequest struct {
 	Pivot          *bool    `json:"pivot"` // nil = on
 	UDP            bool     `json:"udp"`
 	Stealth        bool     `json:"stealth"`
+	Profile        string   `json:"profile"`
 	AddDiscovered  bool     `json:"add_discovered"`
 	StealthDelay   string   `json:"stealth_delay"`
 	IPv6Parity     *bool    `json:"ipv6_parity"` // nil = on
@@ -465,6 +466,7 @@ func (s *guiServer) prepare(req startRequest) ([]string, Options, string, error)
 		Pivot:          req.Pivot == nil || *req.Pivot,
 		UDP:            req.UDP,
 		Stealth:        req.Stealth,
+		Profile:        req.Profile,
 		IPv6Parity:     req.IPv6Parity == nil || *req.IPv6Parity,
 		Label:          req.Label,
 		TLS:            req.TLS,
@@ -484,15 +486,18 @@ func (s *guiServer) prepare(req startRequest) ([]string, Options, string, error)
 		return nil, Options{}, "", fmt.Errorf("Proxy invalide : %v", err)
 	}
 	opt.Proxy = proxy
-	if opt.StealthDelay, err = parseStealthDelay(req.StealthDelay); err != nil {
+	if opt.Stealth {
+		opt.Profile = "furtif"
+	}
+	if opt.StealthDelay, err = parseProfileDelay(req.StealthDelay, opt.Profile); err != nil {
 		return nil, Options{}, "", err
 	}
 	opt.Exclusions = newExclusions(strings.Fields(strings.NewReplacer(",", " ", "\n", " ", "\r", " ").Replace(req.Exclude)))
 	confirm := ""
-	if opt.Stealth {
+	if opt.Profile == "discret" || opt.Profile == "furtif" {
 		d := stealthEstimate(len(hosts)*len(ports), opt.StealthDelay)
 		if d > 2*time.Hour {
-			confirm = fmt.Sprintf("Mode furtif : %d hôtes x %d ports = environ %s rien que pour les tests de ports.\nContinuer ?",
+			confirm = fmt.Sprintf("Profil "+opt.Profile+" : %d hôtes x %d ports = environ %s rien que pour les tests de ports.\nContinuer ?",
 				len(hosts), len(ports), fmtDuration(d))
 		}
 	} else if tests := len(hosts) * len(ports); tests > 5000 {

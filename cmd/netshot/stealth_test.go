@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 )
@@ -64,5 +66,51 @@ func TestBannerSMTPNotFTP(t *testing.T) {
 		if name, _, _ := parseBanner(banner); name != want {
 			t.Errorf("%q -> %q, want %q", banner, name, want)
 		}
+	}
+}
+
+// The discreet profile keeps the active tests, one at a time, shuffled, with its own default pause.
+func TestDiscreetProfile(t *testing.T) {
+	d, err := parseProfileDelay("", "discret")
+	if err != nil || d != defaultDiscreetDelay {
+		t.Fatalf("pause discrète par défaut : %v %v", d, err)
+	}
+	if d, _ := parseProfileDelay("", "furtif"); d != defaultStealthDelay {
+		t.Fatalf("pause furtive par défaut : %v", d)
+	}
+	opt := Options{Concurrency: 8, Dirs: []string{"a", "b", "c"}, Files: fileRules(nil), WAFProbe: true, TLS: true, UDP: true}
+	n := len(opt.Files)
+	applyDiscreet(&opt, t.Logf)
+	if opt.Concurrency != 1 || len(opt.Dirs) != 3 || len(opt.Files) != n || !opt.WAFProbe || !opt.TLS || !opt.UDP {
+		t.Fatalf("profil discret : %+v", opt)
+	}
+	if len(opt.UAs) != 1 || opt.StealthDelay != defaultDiscreetDelay {
+		t.Fatalf("UA ou pause : %v %v", opt.UAs, opt.StealthDelay)
+	}
+}
+
+// The pace spaces the connections by the range, whatever goroutine asks, and stops with the context.
+func TestPacer(t *testing.T) {
+	p := &pacer{}
+	if p.reserve() != 0 {
+		t.Fatal("pace éteint : aucune attente")
+	}
+	p.configure(StealthDelay{50 * time.Millisecond, 50 * time.Millisecond})
+	start := time.Now()
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = p.wait(context.Background()) }()
+	}
+	wg.Wait()
+	if el := time.Since(start); el < 140*time.Millisecond || p.count != 4 {
+		t.Fatalf("4 connexions en %v (%d)", el, p.count)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p.configure(StealthDelay{time.Hour, time.Hour})
+	_ = p.wait(ctx) // first slot: now
+	cancel()
+	if err := p.wait(ctx); err == nil {
+		t.Fatal("l'arrêt doit couper l'attente")
 	}
 }

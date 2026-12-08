@@ -52,7 +52,8 @@ type Options struct {
 	CIP            CIPLimits    // Criminal IP lookups per scan (with the key "criminalip")
 	Proxy          *Proxy       // pages, favicons, folders and files go through it
 	Exclusions     *Exclusions  // out-of-scope targets, never scanned
-	Stealth        bool         // -stealth: see stealth.go
+	Stealth        bool         // -stealth: same as Profile "furtif"
+	Profile        string       // -profile: standard, discret or furtif (see stealth.go)
 	StealthDelay   StealthDelay // random pause before each TCP connection in stealth mode
 }
 
@@ -153,6 +154,9 @@ type rateLimiter struct {
 }
 
 func (r *rateLimiter) wait(ctx context.Context) error {
+	if pace.active() { // discreet and stealth profiles: the shared random pace
+		return pace.wait(ctx)
+	}
 	if r.interval <= 0 {
 		return ctx.Err()
 	}
@@ -382,8 +386,26 @@ func Run(ctx context.Context, hosts []string, opt Options, cb Callbacks) ([]Resu
 			cb.Log(fmt.Sprintf(format, a...))
 		}
 	}
-	if opt.Stealth {
+	switch opt.Profile {
+	case "", "standard":
+		opt.Profile = "standard"
+		if opt.Stealth {
+			opt.Profile = "furtif"
+		}
+	case "discret", "furtif":
+	default:
+		return nil, fmt.Errorf("profil inconnu %q : standard, discret, furtif", opt.Profile)
+	}
+	opt.Stealth = opt.Profile == "furtif"
+	switch opt.Profile {
+	case "furtif":
 		applyStealth(&opt, logf)
+	case "discret":
+		applyDiscreet(&opt, logf)
+	}
+	if opt.Profile != "standard" {
+		pace.configure(opt.StealthDelay)
+		defer pace.configure(StealthDelay{}) // the standalone tools (TLS tab...) are never slowed
 	}
 	if len(opt.UAs) == 0 {
 		opt.UAs = []UA{{Name: "default"}}
@@ -522,11 +544,8 @@ func Run(ctx context.Context, hosts []string, opt Options, cb Callbacks) ([]Resu
 
 	worker := func() {
 		for j := range jobs {
-			if opt.Stealth && ctx.Err() == nil {
-				select {
-				case <-time.After(opt.StealthDelay.pick()):
-				case <-ctx.Done():
-				}
+			if opt.Profile != "standard" && ctx.Err() == nil {
+				_ = pace.wait(ctx) // random pause before the connection, cut short by Arrêter
 			}
 			if ctx.Err() == nil && isOpen(ctx, opt, j.host, j.port) {
 				o := opt
@@ -573,9 +592,9 @@ func Run(ctx context.Context, hosts []string, opt Options, cb Callbacks) ([]Resu
 			all = append(all, job{h, p})
 		}
 	}
-	if opt.Stealth {
+	if opt.Profile != "standard" {
 		rand.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
-		logf("[furtif] %d vérification(s) : environ %s pour les seuls tests de ports", len(all),
+		logf("[%s] %d vérification(s) : environ %s pour les seuls tests de ports", opt.Profile, len(all),
 			fmtDuration(stealthEstimate(len(all), opt.StealthDelay)))
 	}
 feed:
@@ -802,7 +821,7 @@ func scanService(ctx, browserCtx context.Context, opt Options, ws *webState, lim
 			break
 		}
 	}
-	if first >= 0 && opt.Analyze {
+	if first >= 0 && opt.Analyze && limiter.wait(ctx) == nil {
 		rows[first].WellKnown = ws.wellKnown(ctx, baseURL, baseUA)
 		if w := rows[first].WellKnown; w != nil && len(w.Robots) > 0 {
 			logf("[robots] %srobots.txt : %d chemin(s)", baseURL, len(w.Robots))
@@ -822,7 +841,7 @@ func scanService(ctx, browserCtx context.Context, opt Options, ws *webState, lim
 			logf("[fichier] %s  %s", f.URL, f.Severity)
 		}
 	}
-	if first < 0 && opt.Analyze {
+	if first < 0 && opt.Analyze && limiter.wait(ctx) == nil {
 		text := grabBanner(ctx, host, port, opt.Proxy)
 		name, version, cpes := parseBanner(text)
 		if text != "" || name != "" {

@@ -112,6 +112,9 @@ func skipOrg(o string) bool {
 
 // peekCert returns the SAN names and organisations of the certificate served on host:443.
 func peekCert(ctx context.Context, p *Proxy, host string) ([]string, []string) {
+	if pace.wait(ctx) != nil {
+		return nil, nil
+	}
 	conn, err := dialTCP(ctx, p, host, 443, 4*time.Second)
 	if err != nil {
 		return nil, nil
@@ -509,7 +512,7 @@ func ikePacket() []byte {
 }
 
 func udpAsk(ctx context.Context, ip string, pr udpProbe) []byte {
-	for try := 0; try < 2 && ctx.Err() == nil; try++ {
+	for try := 0; try < 2 && pace.wait(ctx) == nil; try++ {
 		conn, err := net.DialTimeout("udp", net.JoinHostPort(ip, strconv.Itoa(pr.port)), 2*time.Second)
 		if err != nil {
 			return nil
@@ -588,6 +591,9 @@ func hasIPv6() bool {
 }
 
 func portOpenCtx(ctx context.Context, ip string, port int, timeout time.Duration) bool {
+	if pace.wait(ctx) != nil {
+		return false
+	}
 	d := net.Dialer{Timeout: timeout}
 	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
 	if err != nil {

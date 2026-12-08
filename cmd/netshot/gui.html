@@ -152,6 +152,8 @@ nav.tabs .theme { display: inline-flex; align-items: center; gap: 6px; color: va
 .g-stealth.on { border-color: var(--accent); }
 .g-stealth .delay { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 12px; color: var(--muted); }
 .g-stealth .delay input { width: 64px; }
+.g-stealth select { width: 100%; }
+.g-stealth .profile-help { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); line-height: 1.35; }
 .opt.locked { opacity: .45; }
 .badge-warn { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600;
               color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
@@ -372,8 +374,14 @@ table.leaks td { white-space: nowrap; }
         </div>
         <aside class="scan-side">
           <section class="panel g-stealth" id="stealth-panel">
-            <label class="opt" title="Pour tester la détection (IDS, WAF, SOC) lors d'un audit autorisé : une vérification à la fois, pause aléatoire avant chaque connexion, hôtes et ports dans un ordre aléatoire, User-Agent Chrome Windows (au lieu de HeadlessChrome). Désactive les dossiers, fichiers sensibles, sonde WAF, UDP, analyse TLS, parité IPv6 et lecture des certificats. Les recherches qui ne touchent pas la cible (enrichissement, réputation, cloud, crt.sh) restent actives. Beaucoup plus lent."><span><b>Mode furtif</b><small>Lent et discret, pour passer sous les radars</small></span><input type="checkbox" class="sw" id="stealth"></label>
-            <div class="delay" id="stealth-delay-row" hidden>Pause avant chaque connexion <input type="text" id="stealth-delay" value="3-8" aria-label="Pause en secondes"> s (min-max)</div>
+            <h3>Profil de scan</h3>
+            <select id="profile" aria-label="Profil de scan" title="Discret et Furtif : pour tester la détection (IDS, WAF, SOC) lors d'un audit autorisé. Les recherches qui ne touchent pas la cible (enrichissement, réputation, cloud, crt.sh) restent actives.">
+              <option value="standard">Standard</option>
+              <option value="discret">Discret (tests actifs ralentis)</option>
+              <option value="furtif">Furtif (sans tests actifs)</option>
+            </select>
+            <small class="profile-help" id="profile-help"></small>
+            <div class="delay" id="stealth-delay-row" hidden>Pause avant chaque connexion <input type="text" id="stealth-delay" value="" aria-label="Pause en secondes"> s (min-max)</div>
           </section>
           <section class="panel g-passive">
             <div class="group-title"><h3><svg class="i" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>Analyse passive</h3></div>
@@ -1137,12 +1145,24 @@ function setRunning(running) {
   if (running) { $("open-folder").disabled = false; $("open-report").disabled = true; }
 }
 
-// Stealth mode: the noisy options are locked off while it is on (the server drops them anyway)
+// Scan profile: discret keeps every test but paces them; furtif locks the noisy options off (the
+// server drops them anyway). The pause follows the profile's default unless the user typed another.
 const STEALTH_OFF = ["probe-dirs", "probe-files", "waf-probe", "udp", "tls-scan", "ipv6-parity"];
+const PROFILE_DELAY = { discret: "2-5", furtif: "3-8" };
+const PROFILE_HELP = {
+  standard: "Les options telles que réglées ci-dessous.",
+  discret: "Tous les tests, actifs compris (dossiers, fichiers, sonde WAF, TLS, UDP, IPv6), 1 à la fois, pause aléatoire avant chaque connexion, ordre aléatoire, UA Chrome. Long.",
+  furtif: "Le plus lent et le plus discret : 1 test à la fois, pauses et ordre aléatoires, UA Chrome, tests actifs désactivés.",
+};
+let lastProfile = "standard";
 function applyStealthUI() {
-  const on = $("stealth").checked;
-  $("stealth-panel").classList.toggle("on", on);
-  $("stealth-delay-row").hidden = !on;
+  const p = $("profile").value, d = $("stealth-delay"), cur = d.value.trim();
+  if (p !== "standard" && (!cur || cur === PROFILE_DELAY[lastProfile])) d.value = PROFILE_DELAY[p];
+  lastProfile = p;
+  $("profile-help").textContent = PROFILE_HELP[p];
+  const on = p === "furtif";
+  $("stealth-panel").classList.toggle("on", p !== "standard");
+  $("stealth-delay-row").hidden = p === "standard";
   for (const id of STEALTH_OFF) {
     const el = $(id);
     if (!el) continue;
@@ -1150,7 +1170,8 @@ function applyStealthUI() {
     el.closest(".opt")?.classList.toggle("locked", on);
   }
 }
-$("stealth").addEventListener("change", applyStealthUI);
+$("profile").addEventListener("change", applyStealthUI);
+applyStealthUI();
 
 async function start(confirmed) {
   const body = {
@@ -1170,7 +1191,7 @@ async function start(confirmed) {
     pivot: $("pivot").checked,
     ipv6_parity: $("ipv6-parity").checked,
     udp: $("udp").checked,
-    stealth: $("stealth").checked,
+    profile: $("profile").value,
     add_discovered: $("add-discovered").checked,
     stealth_delay: $("stealth-delay").value,
     tls: $("tls-scan").checked,

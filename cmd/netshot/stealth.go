@@ -1,6 +1,15 @@
 package main
 
-// Stealth mode (-stealth): the slowest, quietest scan NetShot can run, to stay under the
+// Scan profiles (-profile), same behaviour as core/stealth.py (netshot):
+//   - standard: the options as set;
+//   - discret: every test kept, active ones included (folders, sensitive files, WAF probe, banners,
+//     TLS analysis, UDP, IPv6 parity, certificate pivot), but slowed down to stay under the rate
+//     thresholds of an IDS / WAF / SOC: one check at a time, a random gap before every connection to
+//     a target (-stealth-delay, 2-5 s by default, pace.go), hosts, ports, folders and files in random
+//     order, one browser User-Agent (Chrome on Windows);
+//   - furtif (-profile furtif or -stealth): described below.
+//
+// Stealth mode: the slowest, quietest scan NetShot can run, to stay under the
 // thresholds of an IDS / WAF / SOC during an authorised test of their detection.
 //   - one check at a time, a random pause before every TCP connection (-stealth-delay, 3-8 s by
 //     default) and at least the longest pause between two page loads;
@@ -23,7 +32,72 @@ import (
 // StealthDelay is the range of the random pause before each TCP connection.
 type StealthDelay struct{ Min, Max time.Duration }
 
-var defaultStealthDelay = StealthDelay{3 * time.Second, 8 * time.Second}
+var (
+	defaultStealthDelay  = StealthDelay{3 * time.Second, 8 * time.Second}
+	defaultDiscreetDelay = StealthDelay{2 * time.Second, 5 * time.Second}
+)
+
+// profileNames: the scan profiles and their labels in the interface.
+var profileNames = [][2]string{
+	{"standard", "Standard"},
+	{"discret", "Discret (tests actifs ralentis)"},
+	{"furtif", "Furtif (sans tests actifs)"},
+}
+
+// extraPerService: requests made on each web service besides the screenshot (robots.txt,
+// sitemap.xml, WAF probe), to estimate a discreet scan.
+const extraPerService = 3
+
+// parseProfileDelay reads the pause of a profile; empty: the profile's default.
+func parseProfileDelay(s, profile string) (StealthDelay, error) {
+	if strings.TrimSpace(s) == "" && profile == "discret" {
+		return defaultDiscreetDelay, nil
+	}
+	return parseStealthDelay(s)
+}
+
+// applyDiscreet keeps every test, one at a time and paced, and says what changed.
+func applyDiscreet(opt *Options, logf func(string, ...any)) {
+	if opt.StealthDelay.Max == 0 {
+		opt.StealthDelay = defaultDiscreetDelay
+	}
+	opt.Concurrency = 1
+	opt.UAs = []UA{{Name: "default", Value: browserUAs[0].Value}}
+	// wordlists in random order: a sequential walk through a known list is a signature
+	if opt.Dirs != nil {
+		d := append([]string(nil), opt.Dirs...)
+		rand.Shuffle(len(d), func(i, j int) { d[i], d[j] = d[j], d[i] })
+		opt.Dirs = d
+	}
+	if opt.Files != nil {
+		f := append([]FileRule(nil), opt.Files...)
+		rand.Shuffle(len(f), func(i, j int) { f[i], f[j] = f[j], f[i] })
+		opt.Files = f
+	}
+	var kept []string
+	for _, k := range []struct {
+		on    bool
+		label string
+	}{{opt.Dirs != nil, "dossiers"}, {opt.Files != nil, "fichiers sensibles"}, {opt.WAFProbe, "sonde WAF"},
+		{opt.UDP, "UDP"}, {opt.TLS, "analyse TLS"}, {opt.IPv6Parity, "parité IPv6"}} {
+		if k.on {
+			kept = append(kept, k.label)
+		}
+	}
+	list := strings.Join(kept, ", ")
+	if list == "" {
+		list = "aucun coché"
+	}
+	logf("[discret] 1 vérification à la fois, pause aléatoire de %s à %s avant chaque connexion (ports, pages, sondes, TLS, UDP), ordre aléatoire, User-Agent Chrome Windows ; tests actifs conservés : %s",
+		fmtSeconds(opt.StealthDelay.Min), fmtSeconds(opt.StealthDelay.Max), list)
+	per := len(opt.Dirs) + len(opt.Files) + extraPerService
+	msg := fmt.Sprintf("[discret] environ %d requête(s) par service web, soit ~%s par service", per,
+		fmtDuration(time.Duration(per)*(opt.StealthDelay.Min+opt.StealthDelay.Max)/2))
+	if opt.TLS {
+		msg += " ; l'analyse TLS ouvre plusieurs dizaines de connexions par service https"
+	}
+	logf("%s", msg)
+}
 
 // parseStealthDelay reads "3-8" or "5" (seconds).
 func parseStealthDelay(s string) (StealthDelay, error) {

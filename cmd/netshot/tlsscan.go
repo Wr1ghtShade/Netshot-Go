@@ -242,6 +242,9 @@ type serverHello struct {
 
 // probe sends a ClientHello and reads the server's answer. ok=false means refused.
 func probe(ctx context.Context, addr, sni string, version uint16, suites []uint16, wantCerts bool) (serverHello, bool, error) {
+	if err := pace.wait(ctx); err != nil {
+		return serverHello{}, false, err
+	}
 	d := net.Dialer{Timeout: 5 * time.Second}
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -490,6 +493,9 @@ func allGoSuites() []uint16 {
 func handshake(ctx context.Context, addr, sni string, cfg *tls.Config) (*tls.Conn, error) {
 	cfg.InsecureSkipVerify = true
 	cfg.ServerName = sni
+	if err := pace.wait(ctx); err != nil {
+		return nil, err
+	}
 	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: cfg}
 	hctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
