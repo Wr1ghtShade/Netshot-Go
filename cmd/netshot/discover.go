@@ -154,6 +154,9 @@ func certPivot(ctx context.Context, p *Proxy, hosts []string, own map[string]boo
 		names, orgs []string
 	}
 	res := make([]peek, len(targets))
+	if len(targets) > 0 {
+		logf("[pivot] lecture des certificats de %d nom(s) (1 connexion chacun, %s au plus)…", len(targets), fmtDuration(budget))
+	}
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 32)
 	for i, h := range targets {
@@ -255,6 +258,7 @@ func orgPivot(ctx context.Context, own map[string]bool, known map[string]bool, e
 		if ctx.Err() != nil {
 			break
 		}
+		logf("[pivot] crt.sh O=%s : recherche des domaines certifiés au même nom…", o)
 		domains, err := crtshOrg(ctx, o)
 		if err != nil {
 			logf("[pivot] crt.sh O=%s : %v", o, err)

@@ -910,10 +910,12 @@ func scanService(ctx, browserCtx context.Context, opt Options, ws *webState, lim
 		}
 	}
 	if first >= 0 && opt.Files != nil && ctx.Err() == nil {
+		t0 := activeStart(logf, opt, "fichiers", baseURL, len(opt.Files), "fichiers sensibles")
 		rows[first].FilesFound = ws.probeFiles(ctx, baseURL, baseUA, opt.Files, limiter)
 		for _, f := range rows[first].FilesFound {
 			logf("[fichier] %s  %s", f.URL, f.Severity)
 		}
+		activeEnd(ctx, logf, "fichiers", baseURL, len(opt.Files), len(rows[first].FilesFound), t0)
 	}
 	if first < 0 && opt.Analyze && limiter.wait(ctx) == nil {
 		text := grabBanner(ctx, host, port, opt.Proxy)
@@ -933,7 +935,10 @@ func scanService(ctx, browserCtx context.Context, opt Options, ws *webState, lim
 		}
 	}
 	if first >= 0 && opt.Dirs != nil && ctx.Err() == nil {
-		for _, u := range ws.probeDirs(ctx, baseURL, baseUA, opt.Dirs, limiter) {
+		t0 := activeStart(logf, opt, "dossiers", baseURL, len(opt.Dirs), "dossiers courants")
+		dirs := ws.probeDirs(ctx, baseURL, baseUA, opt.Dirs, limiter)
+		activeEnd(ctx, logf, "dossiers", baseURL, len(opt.Dirs), len(dirs), t0)
+		for _, u := range dirs {
 			if ctx.Err() != nil {
 				return
 			}
@@ -964,4 +969,22 @@ func truncate(s string, n int) string {
 		return string(r[:n])
 	}
 	return s
+}
+
+// activeStart announces an active test (n requests on one service) and returns its start time.
+func activeStart(logf func(string, ...any), opt Options, kind, url string, n int, what string) time.Time {
+	est := ""
+	if opt.Profile == "discret" || opt.Profile == "furtif" {
+		est = ", environ " + fmtDuration(time.Duration(n)*(opt.StealthDelay.Min+opt.StealthDelay.Max)/2) + " au rythme du profil"
+	}
+	logf("[%s] %s : test de %d %s en cours%s", kind, url, n, what, est)
+	return time.Now()
+}
+
+func activeEnd(ctx context.Context, logf func(string, ...any), kind, url string, n, found int, t0 time.Time) {
+	why := "terminé"
+	if ctx.Err() != nil {
+		why = "interrompu"
+	}
+	logf("[%s] %s : %s, %d testé(s), %d trouvé(s) en %s", kind, url, why, n, found, fmtDuration(time.Since(t0)))
 }
