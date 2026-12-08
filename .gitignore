@@ -11,6 +11,7 @@ settings.json
 
 # Scan output
 screenshots/
+projets-netshot/
 screenshots_*/
 certificats_*.csv
 fuites_*.csv

@@ -79,7 +79,7 @@ func runGUI(browser string, open bool) error {
 	exe, _ := os.Executable()
 	s := &guiServer{
 		browser: browser,
-		baseOut: filepath.Join(filepath.Dir(exe), "screenshots"),
+		baseOut: filepath.Join(filepath.Dir(exe), "projets-netshot"),
 		subs:    map[chan []byte]bool{},
 	}
 

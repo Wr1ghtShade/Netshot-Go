@@ -3,6 +3,20 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). La version Python a son
 propre journal dans le dépôt [Netshot](https://github.com/Wr1ghtShade/Netshot).
 
+## [1.2.23] - 2026-12-08
+
+### Corrigé
+- Rien à corriger côté arrêt : les travailleurs Go testent déjà `ctx.Err()` avant chaque port
+  (version alignée sur la correction Python de « Arrêter »).
+
+### Modifié
+- **Dossier de sortie par défaut de l'interface renommé `screenshots` → `projets-netshot`**
+  (à la racine du projet en Python, à côté de l'exe en Go). Les scans existants restent dans
+  `screenshots` ; `.gitignore` ignore les deux noms. Le défaut de la ligne de commande
+  (`-o`, `screenshots_<date>`) ne change pas.
+
+Fichiers : `gui.go`, `.gitignore`, README, CHANGELOG.
+
 ## [1.2.22] - 2026-12-02
 
 ### Modifié
