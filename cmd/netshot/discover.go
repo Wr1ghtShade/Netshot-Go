@@ -138,8 +138,13 @@ func peekCert(ctx context.Context, p *Proxy, host string) ([]string, []string) {
 
 // certPivot reads the certificates of the targets and of the hosts already added; it returns the
 // names of the organisation's domains to add and fills ext.
+// pivotBudget: time for the certificates, then for crt.sh; what has not answered is skipped.
+const pivotBudget = 60 * time.Second
+
 func certPivot(ctx context.Context, p *Proxy, hosts []string, own map[string]bool, ext *Extra,
-	logf func(string, ...any)) []string {
+	logf func(string, ...any), budget time.Duration) []string {
+	pctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	targets := hosts
 	if len(targets) > 300 {
 		targets = targets[:300]
@@ -157,11 +162,16 @@ func certPivot(ctx context.Context, p *Proxy, hosts []string, own map[string]boo
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			n, o := peekCert(ctx, p, h)
+			n, o := peekCert(pctx, p, h)
 			res[i] = peek{h, n, o}
 		}(i, h)
 	}
 	wg.Wait()
+	if pctx.Err() != nil && ctx.Err() == nil {
+		logf("[pivot] certificats sans réponse en %s : ignorés, on continue", fmtDuration(budget))
+	}
+	rctx, rcancel := context.WithTimeout(ctx, 20*time.Second)
+	defer rcancel()
 	known := map[string]bool{}
 	for _, h := range hosts {
 		known[strings.ToLower(h)] = true
@@ -181,7 +191,7 @@ func certPivot(ctx context.Context, p *Proxy, hosts []string, own map[string]boo
 			}
 			seen[n] = true
 			pn := PivotName{Name: n, Via: "certificat de " + r.host + ":443"}
-			if own[registrableDomain(n)] && resolves(ctx, n) {
+			if own[registrableDomain(n)] && resolves(rctx, n) {
 				pn.Added = true
 				add = append(add, n)
 				known[n] = true
@@ -235,6 +245,8 @@ func crtshOrg(ctx context.Context, org string) ([]string, error) {
 // organisation name can cover a public website hosted by a third party (shared hosting, agency)
 // while the audit covers an internal network: the auditor decides what is in scope.
 func orgPivot(ctx context.Context, own map[string]bool, known map[string]bool, ext *Extra, logf func(string, ...any)) []string {
+	ctx, cancel := context.WithTimeout(ctx, pivotBudget)
+	defer cancel()
 	orgs := ext.CertOrgs
 	if len(orgs) > 3 {
 		orgs = orgs[:3]

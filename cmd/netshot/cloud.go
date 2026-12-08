@@ -713,15 +713,16 @@ func discoverCloud(ctx context.Context, hosts []string, logf func(string, ...any
 	for _, d := range rep.Domains {
 		own[d] = true
 	}
+	resolveCtx := ctx
 	addFull := func(h string) {
-		if h = strings.ToLower(h); h != "" && !known[h] && resolves(ctx, h) {
+		if h = strings.ToLower(h); h != "" && !known[h] && resolves(resolveCtx, h) {
 			known[h] = true
 			full = append(full, h)
 			rep.Added = append(rep.Added, h)
 		}
 	}
 	addWeb := func(h string) {
-		if h = strings.ToLower(h); h != "" && !known[h] && resolves(ctx, h) {
+		if h = strings.ToLower(h); h != "" && !known[h] && resolves(resolveCtx, h) {
 			known[h] = true
 			web = append(web, h)
 			rep.Added = append(rep.Added, h+" (443)")
@@ -838,6 +839,10 @@ func discoverCloud(ctx context.Context, hosts []string, logf func(string, ...any
 		rep.Errors = append(rep.Errors, strings.Join(late, ", ")+" : "+why)
 	}
 	// hosts to add: domains of the tenants, federation host, SaaS tenant pages
+	// names of the tenants (domains, IdP, SharePoint): 20 s at most for their DNS lookups
+	rctx, rcancel := context.WithTimeout(ctx, 20*time.Second)
+	defer rcancel()
+	resolveCtx = rctx
 	for _, t := range rep.Tenants {
 		n := 0
 		for _, td := range t.Domains {
@@ -889,6 +894,8 @@ func finishCloud(ctx context.Context, rep *CloudReport, results []Result, exps [
 	}
 	servers := takeoverServers()
 	chains := make([][]string, len(names))
+	cctx, ccancel := context.WithTimeout(ctx, cloudBudget) // a DNS that does not answer must not hold the scan
+	defer ccancel()
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 16)
 	for i, n := range names {
@@ -897,7 +904,7 @@ func finishCloud(ctx context.Context, rep *CloudReport, results []Result, exps [
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			chains[i], _ = cnameChain(ctx, n, servers)
+			chains[i], _ = cnameChain(cctx, n, servers)
 		}(i, n)
 	}
 	wg.Wait()

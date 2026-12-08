@@ -300,6 +300,7 @@ table.leaks td { white-space: nowrap; }
 #preview-box img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; cursor: zoom-in; display: none; }
 #preview-box span { color: var(--muted); }
 .err { color: var(--danger); }
+#log .ts { color: #64748b; }
 @media (max-width: 760px) {
   main { height: auto; grid-template-rows: none; }
   .scan-grid, .bottom { grid-template-columns: 1fr; }
@@ -624,7 +625,11 @@ function log(msg, cls) {
   const el = $("log");
   const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 30;
   const line = document.createElement("div");
-  line.textContent = msg;
+  // timestamp of every line (copied with the journal)
+  const ts = document.createElement("span");
+  ts.className = "ts";
+  ts.textContent = new Date().toLocaleTimeString("fr-FR") + "  ";
+  line.append(ts, msg);
   if (cls) line.className = cls;
   el.appendChild(line);
   while (el.childElementCount > 3000) el.firstChild.remove(); // keep the page light on big scans

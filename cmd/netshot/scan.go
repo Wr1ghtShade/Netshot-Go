@@ -424,7 +424,51 @@ func Run(ctx context.Context, hosts []string, opt Options, cb Callbacks) ([]Resu
 	// discovery: cloud footprint and certificate / organisation pivot. The names found are only added
 	// with -add-discovered; otherwise (default) it runs in the background while the captures start,
 	// instead of delaying them by up to a minute or more.
-	discovery := func(hosts []string) (adds []string, webOnly map[string]bool, cloud *CloudReport, ext *Extra, ownDomains []string) {
+	// pivot: certificate names, then crt.sh by organisation, each within a time budget (pace.go:
+	// one paced connection per certificate on top of it in the discreet and stealth profiles).
+	pivot := func(targets []string, ext *Extra, ownDomains []string) ([]string, []string) {
+		own := map[string]bool{}
+		for _, d := range ownDomains {
+			own[d] = true
+		}
+		var added []string
+		if !opt.Stealth { // stealth: no extra handshake on the targets
+			budget := pivotBudget
+			if opt.Profile != "standard" {
+				budget += time.Duration(len(targets)) * opt.StealthDelay.Max
+			}
+			added = certPivot(ctx, opt.Proxy, targets, own, ext, logf, budget)
+		}
+		known := map[string]bool{}
+		for _, h := range append(append([]string{}, targets...), added...) {
+			known[strings.ToLower(h)] = true
+		}
+		added = append(added, orgPivot(ctx, own, known, ext, logf)...)
+		ownDomains = ownDomains[:0:0]
+		for d := range own {
+			ownDomains = append(ownDomains, d)
+		}
+		sort.Strings(ownDomains)
+		return added, ownDomains
+	}
+	discoveryNote := func(cloud *CloudReport, ext *Extra) {
+		if opt.CloudTargets {
+			return
+		}
+		n := len(ext.OrgDomains)
+		if cloud != nil {
+			n += len(cloud.Candidates)
+		}
+		for _, p := range ext.CertNames {
+			if p.Candidate {
+				n++
+			}
+		}
+		if n > 0 {
+			logf("[découverte] %d cible(s) découverte(s), non scannées (hors périmètre tant que non confirmées) : voir le rapport. Option « Ajouter les découvertes au scan » / -add-discovered pour les scanner.", n)
+		}
+	}
+	discovery := func(hosts []string, withPivot bool) (adds []string, webOnly map[string]bool, cloud *CloudReport, ext *Extra, ownDomains []string) {
 		webOnly = map[string]bool{}
 		if opt.Cloud && ctx.Err() == nil {
 			var full, web []string
@@ -454,49 +498,18 @@ func Run(ctx context.Context, hosts []string, opt Options, cb Callbacks) ([]Resu
 		} else {
 			ownDomains = cloudDomains(hosts)
 		}
-		if opt.Pivot && ctx.Err() == nil {
-			own := map[string]bool{}
-			for _, d := range ownDomains {
-				own[d] = true
-			}
+		if withPivot && opt.Pivot && ctx.Err() == nil {
 			var added []string
-			if !opt.Stealth { // stealth: no extra handshake on the targets
-				added = certPivot(ctx, opt.Proxy, append(append([]string{}, hosts...), adds...), own, ext, logf)
-			}
-			known := map[string]bool{}
-			for _, h := range append(append(append([]string{}, hosts...), adds...), added...) {
-				known[strings.ToLower(h)] = true
-			}
-			added = append(added, orgPivot(ctx, own, known, ext, logf)...)
-			ownDomains = ownDomains[:0:0]
-			for d := range own {
-				ownDomains = append(ownDomains, d)
-			}
-			sort.Strings(ownDomains)
+			added, ownDomains = pivot(append(append([]string{}, hosts...), adds...), ext, ownDomains)
 			if opt.CloudTargets {
 				if !opt.Exclusions.empty() && len(added) > 0 {
 					added = opt.Exclusions.filter(added, logf)
 				}
 				adds = append(adds, added...)
-			} else {
-				for i := range ext.CertNames {
-					ext.CertNames[i].Candidate, ext.CertNames[i].Added = ext.CertNames[i].Added, false
-				}
 			}
 		}
-		if !opt.CloudTargets {
-			n := len(ext.OrgDomains)
-			if cloud != nil {
-				n += len(cloud.Candidates)
-			}
-			for _, p := range ext.CertNames {
-				if p.Candidate {
-					n++
-				}
-			}
-			if n > 0 {
-				logf("[découverte] %d cible(s) découverte(s), non scannées (hors périmètre tant que non confirmées) : voir le rapport. Option « Ajouter les découvertes au scan » / -add-discovered pour les scanner.", n)
-			}
+		if withPivot {
+			discoveryNote(cloud, ext)
 		}
 		return
 	}
@@ -509,18 +522,19 @@ func Run(ctx context.Context, hosts []string, opt Options, cb Callbacks) ([]Resu
 	)
 	if opt.CloudTargets {
 		var adds []string
-		adds, webOnly, cloud, ext, ownDomains = discovery(hosts)
+		adds, webOnly, cloud, ext, ownDomains = discovery(hosts, true)
 		hosts = append(hosts, adds...)
 	} else {
 		webOnly = map[string]bool{}
-		if opt.Cloud || opt.Pivot {
-			logf("[découverte] empreinte cloud et pivot lancés en arrière-plan, les captures démarrent tout de suite")
+		// the certificate pivot runs after the captures, on the names that answered in https only
+		if opt.Cloud {
+			logf("[découverte] empreinte cloud lancée en arrière-plan, les captures démarrent tout de suite")
 		}
 		background = make(chan struct{})
 		snapshot := append([]string{}, hosts...)
 		go func() {
 			defer close(background)
-			_, _, cloud, ext, ownDomains = discovery(snapshot)
+			_, _, cloud, ext, ownDomains = discovery(snapshot, false)
 		}()
 	}
 	var extra []string
@@ -621,7 +635,7 @@ func Run(ctx context.Context, hosts []string, opt Options, cb Callbacks) ([]Resu
 	}
 	if opt.Profile != "standard" {
 		rand.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
-		logf("[%s] %d vérification(s) : environ %s pour les seuls tests de ports", opt.Profile, len(all),
+		logf("[%s] %d vérification(s) : environ %s pour les seuls tests de ports, plus le chargement des pages de chaque service ouvert", opt.Profile, len(all),
 			fmtDuration(stealthEstimate(len(all), opt.StealthDelay)))
 	}
 feed:
@@ -642,9 +656,31 @@ feed:
 		select {
 		case <-background:
 		default:
-			logf("[découverte] fin de l'empreinte cloud et du pivot…")
+			logf("[découverte] fin de l'empreinte cloud…")
 			<-background
 		}
+		if ext == nil {
+			ext = &Extra{}
+		}
+		if opt.Pivot && ctx.Err() == nil {
+			var https []string
+			seen := map[string]bool{}
+			for _, r := range results {
+				u := r.FinalURL
+				if u == "" {
+					u = r.URL
+				}
+				if r.File != "" && strings.HasPrefix(u, "https://") && !seen[r.Host] {
+					seen[r.Host] = true
+					https = append(https, r.Host)
+				}
+			}
+			_, ownDomains = pivot(https, ext, ownDomains)
+			for i := range ext.CertNames {
+				ext.CertNames[i].Candidate, ext.CertNames[i].Added = ext.CertNames[i].Added, false
+			}
+		}
+		discoveryNote(cloud, ext)
 	}
 	if ext == nil {
 		ext = &Extra{}
