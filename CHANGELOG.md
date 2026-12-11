@@ -3,6 +3,14 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). La version Python a son
 propre journal dans le dépôt [Netshot](https://github.com/Wr1ghtShade/Netshot).
 
+## [1.2.29] - 2026-12-11
+
+### Modifié
+- Titre de la fenêtre en anglais : « NetShot x.y.z - Exposure Surface Assessment » (au lieu de
+  « audit de surface d'exposition »).
+
+Fichiers : `gui.html`, CHANGELOG.
+
 ## [1.2.28] - 2026-12-11
 
 ### Modifié
