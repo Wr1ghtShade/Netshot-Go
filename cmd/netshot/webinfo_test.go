@@ -73,3 +73,28 @@ func TestExclusionsAndSecrets(t *testing.T) {
 		t.Errorf("banner: %s %s", name, ver)
 	}
 }
+
+// The NVD version ranges are checked locally: each version gets its own CVE list.
+func TestCPEAffects(t *testing.T) {
+	p := "apache:http_server"
+	r := nvdMatch{Vulnerable: true, Criteria: "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*", VersionStartIncluding: "2.4.0", VersionEndExcluding: "2.4.59"}
+	for v, want := range map[string]bool{"2.4.25": true, "2.4.58": true, "2.4.59": false, "2.4.72": false, "2.2.34": false} {
+		if got := cpeAffects(r, p, v); got != want {
+			t.Errorf("plage %s : %v", v, got)
+		}
+	}
+	e := nvdMatch{Vulnerable: true, Criteria: "cpe:2.3:a:apache:http_server:2.4.25:*:*:*:*:*:*:*"}
+	if !cpeAffects(e, p, "2.4.25") || cpeAffects(e, p, "2.4.250") || cpeAffects(e, p, "2.4.26") {
+		t.Error("version exacte")
+	}
+	if !cpeAffects(nvdMatch{Vulnerable: true, Criteria: "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*"}, p, "9") {
+		t.Error("toutes versions")
+	}
+	r.Vulnerable = false
+	if cpeAffects(r, p, "2.4.25") || cpeAffects(nvdMatch{Vulnerable: true, Criteria: "cpe:2.3:a:php:php:*:*:*:*:*:*:*:*"}, p, "1") {
+		t.Error("non vulnérable ou autre produit")
+	}
+	if versionCmp("2.4.9", "2.4.25") >= 0 || versionCmp("8.5.13", "8.4.27") <= 0 {
+		t.Error("comparaison de versions")
+	}
+}

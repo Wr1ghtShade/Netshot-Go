@@ -11,6 +11,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/csv"
@@ -23,6 +24,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -580,9 +582,86 @@ func techInventory(results []Result) []*TechEntry {
 	return out
 }
 
-func nvdCVEs(ctx context.Context, cpe, version, key string) (map[string]float64, error) {
-	match := "cpe:2.3:a:" + cpe + ":" + version
-	out := map[string]float64{}
+// nvdMatch is one CPE match criterion of an NVD configuration.
+type nvdMatch struct {
+	Vulnerable            bool   `json:"vulnerable"`
+	Criteria              string `json:"criteria"`
+	VersionStartIncluding string `json:"versionStartIncluding"`
+	VersionStartExcluding string `json:"versionStartExcluding"`
+	VersionEndIncluding   string `json:"versionEndIncluding"`
+	VersionEndExcluding   string `json:"versionEndExcluding"`
+}
+
+type nvdCVE struct {
+	ID      string
+	CVSS    float64
+	Matches []nvdMatch
+}
+
+var (
+	cpeSplitRx    = regexp.MustCompile(`([^\\]):`)
+	versionPartRx = regexp.MustCompile(`\d+|[a-z]+`)
+)
+
+// versionCmp compares two versions part by part, numbers as numbers (2.4.9 < 2.4.25).
+func versionCmp(a, b string) int {
+	pa := versionPartRx.FindAllString(strings.ToLower(a), -1)
+	pb := versionPartRx.FindAllString(strings.ToLower(b), -1)
+	for i := 0; i < len(pa) && i < len(pb); i++ {
+		na, ea := strconv.Atoi(pa[i])
+		nb, eb := strconv.Atoi(pb[i])
+		switch {
+		case ea == nil && eb == nil:
+			if na != nb {
+				return cmp.Compare(na, nb)
+			}
+		case ea == nil: // number after a word: same order as core/webinfo.py (words first)
+			return 1
+		case eb == nil:
+			return -1
+		default:
+			if c := strings.Compare(pa[i], pb[i]); c != 0 {
+				return c
+			}
+		}
+	}
+	return cmp.Compare(len(pa), len(pb))
+}
+
+// cpeAffects: the criterion covers vendor:product at this version. The version ranges are checked
+// here: NVD's virtualMatchString ignores them, which made every version of a product get the same
+// CVE list. Same rules as core/webinfo.py (netshot).
+func cpeAffects(m nvdMatch, product, version string) bool {
+	if !m.Vulnerable {
+		return false
+	}
+	parts := strings.Split(cpeSplitRx.ReplaceAllString(m.Criteria, "$1\x00"), "\x00")
+	if len(parts) < 7 || !strings.EqualFold(parts[3]+":"+parts[4], product) {
+		return false
+	}
+	if cv := parts[5]; cv != "*" && cv != "" {
+		// an exact version (update "*" or "-" only: "2.4.25:rc1" is another version)
+		return cv != "-" && versionCmp(cv, version) == 0 && (parts[6] == "*" || parts[6] == "-")
+	}
+	for _, b := range []struct {
+		bound string
+		ok    func(int) bool
+	}{
+		{m.VersionStartIncluding, func(c int) bool { return c >= 0 }},
+		{m.VersionStartExcluding, func(c int) bool { return c > 0 }},
+		{m.VersionEndIncluding, func(c int) bool { return c <= 0 }},
+		{m.VersionEndExcluding, func(c int) bool { return c < 0 }},
+	} {
+		if b.bound != "" && !b.ok(versionCmp(version, b.bound)) {
+			return false
+		}
+	}
+	return true
+}
+
+// nvdProduct lists every CVE that names vendor:product in NVD, with its CPE match criteria.
+func nvdProduct(ctx context.Context, product, key string) ([]nvdCVE, error) {
+	var out []nvdCVE
 	var headers map[string]string
 	if key != "" {
 		headers = map[string]string{"apiKey": key}
@@ -593,27 +672,41 @@ func nvdCVEs(ctx context.Context, cpe, version, key string) (map[string]float64,
 			TotalResults    int `json:"totalResults"`
 			Vulnerabilities []struct {
 				CVE struct {
-					ID      string                                                      `json:"id"`
-					Metrics map[string][]struct{ CvssData struct{ BaseScore float64 } } `json:"metrics"`
+					ID             string                                                      `json:"id"`
+					Metrics        map[string][]struct{ CvssData struct{ BaseScore float64 } } `json:"metrics"`
+					Configurations []struct {
+						Nodes []struct {
+							Negate   bool       `json:"negate"`
+							CPEMatch []nvdMatch `json:"cpeMatch"`
+						} `json:"nodes"`
+					} `json:"configurations"`
 				} `json:"cve"`
 			} `json:"vulnerabilities"`
 		}
 		u := fmt.Sprintf("https://services.nvd.nist.gov/rest/json/cves/2.0?virtualMatchString=%s&noRejected&resultsPerPage=2000&startIndex=%d",
-			strings.ReplaceAll(url.QueryEscape(match), "%3A", ":"), start)
+			strings.ReplaceAll(url.QueryEscape("cpe:2.3:a:"+product), "%3A", ":"), start)
 		if err := getJSON(ctx, "nvd", u, headers, &res); err != nil {
 			return out, err
 		}
 		for _, v := range res.Vulnerabilities {
-			score := 0.0
+			if v.CVE.ID == "" {
+				continue
+			}
+			c := nvdCVE{ID: v.CVE.ID}
 			for _, k := range []string{"cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"} {
 				if ms := v.CVE.Metrics[k]; len(ms) > 0 {
-					score = ms[0].CvssData.BaseScore
+					c.CVSS = ms[0].CvssData.BaseScore
 					break
 				}
 			}
-			if v.CVE.ID != "" {
-				out[v.CVE.ID] = score
+			for _, conf := range v.CVE.Configurations {
+				for _, n := range conf.Nodes {
+					if !n.Negate {
+						c.Matches = append(c.Matches, n.CPEMatch...)
+					}
+				}
 			}
+			out = append(out, c)
 		}
 		step := res.ResultsPerPage
 		if step == 0 {
@@ -624,6 +717,29 @@ func nvdCVEs(ctx context.Context, cpe, version, key string) (map[string]float64,
 			return out, nil
 		}
 	}
+}
+
+// nvdCVEs: CVEs whose configurations include this product version (ranges checked).
+// cache holds one NVD list per product, so the versions of a product cost a single request.
+func nvdCVEs(ctx context.Context, product, version, key string, cache map[string][]nvdCVE) (map[string]float64, error) {
+	list, ok := cache[product]
+	if !ok {
+		var err error
+		if list, err = nvdProduct(ctx, product, key); err != nil {
+			return nil, err
+		}
+		cache[product] = list
+	}
+	out := map[string]float64{}
+	for _, c := range list {
+		for _, m := range c.Matches {
+			if cpeAffects(m, product, version) {
+				out[c.ID] = c.CVSS
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 // lookupTechCVEs fills Vulns for every versioned technology with a CPE, then ranks with KEV / EPSS.
@@ -643,23 +759,32 @@ func lookupTechCVEs(ctx context.Context, inv []*TechEntry, keys Keys, logf func(
 	if key != "" {
 		pause, note = 700*time.Millisecond, ""
 	}
-	logf("[cve] %d version(s) à chercher dans NVD%s", len(todo), note)
+	products := map[string]bool{}
+	for _, e := range todo {
+		for _, c := range e.CPEs {
+			products[c] = true
+		}
+	}
+	logf("[cve] %d version(s) de %d produit(s) à chercher dans NVD%s", len(todo), len(products), note)
 	first := true
+	cache := map[string][]nvdCVE{}
 	for _, e := range todo {
 		found := map[string]float64{}
 		for _, cpe := range e.CPEs {
 			if ctx.Err() != nil {
 				return
 			}
-			if !first {
-				select {
-				case <-time.After(pause):
-				case <-ctx.Done():
-					return
+			if _, done := cache[cpe]; !done { // one NVD request per product, the versions are filtered here
+				if !first {
+					select {
+					case <-time.After(pause):
+					case <-ctx.Done():
+						return
+					}
 				}
+				first = false
 			}
-			first = false
-			m, err := nvdCVEs(ctx, cpe, e.Version, key)
+			m, err := nvdCVEs(ctx, cpe, e.Version, key, cache)
 			if err != nil {
 				logf("[cve] %s : %v", e.Label(), err)
 			}
