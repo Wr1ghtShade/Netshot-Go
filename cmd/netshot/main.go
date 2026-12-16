@@ -51,6 +51,7 @@ func main() {
 	concurrency := fs.Int("c", 10, "parallel checks")
 	connectTimeout := fs.Float64("connect-timeout", 1.5, "TCP timeout in seconds")
 	pageTimeout := fs.Float64("page-timeout", 15, "page load timeout in seconds")
+	renderWait := fs.Float64("render-wait", defaultRenderWait.Seconds(), "after the load, wait up to this many seconds for the page to show content (JavaScript applications), then once more before marking it blank; 0: fixed 0.8 s")
 	delay := fs.Float64("d", 0, "minimum seconds between two page loads, e.g. 2 (0 = no limit)")
 	fs.Var(&uas, "u", "user agent: name from -list-ua, browsers, bots, all, or a literal string (repeatable)")
 	showVersion := fs.Bool("version", false, "print the version and exit")
@@ -254,6 +255,7 @@ func main() {
 		Concurrency:    *concurrency,
 		ConnectTimeout: seconds(*connectTimeout),
 		PageTimeout:    seconds(*pageTimeout),
+		RenderWait:     seconds(max(0, *renderWait)),
 		Delay:          seconds(*delay),
 		UAs:            uaList,
 		Width:          *width,

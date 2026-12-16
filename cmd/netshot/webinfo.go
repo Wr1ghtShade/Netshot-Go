@@ -226,6 +226,7 @@ var tagLabels = map[string]string{
 	"admin":     "interface d'administration",
 	"login":     "formulaire de connexion",
 	"auth-http": "authentification HTTP",
+	"blank":     "page blanche (à vérifier à la main)",
 }
 
 var (

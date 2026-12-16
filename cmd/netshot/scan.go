@@ -30,6 +30,7 @@ type Options struct {
 	Concurrency    int
 	ConnectTimeout time.Duration
 	PageTimeout    time.Duration
+	RenderWait     time.Duration // -render-wait: see waitRender; 0 = the former fixed 0.8 s
 	Delay          time.Duration // minimum time between two page loads
 	UAs            []UA
 	Width, Height  int
@@ -68,6 +69,7 @@ type Result struct {
 	Size     int    `json:"size"`
 	File     string `json:"file"`
 	Error    string `json:"error"`
+	Blank    bool   `json:"blank,omitempty"` // still empty after the render wait (twice)
 
 	// Page analysis (webinfo.go, recon.go)
 	Tech           []Tech      `json:"tech,omitempty"`
@@ -246,9 +248,12 @@ func shotLabel(host string, port int, url, finalURL string, status int, ua strin
 func capture(stopCtx, browserCtx context.Context, opt Options, ws *webState, ua UA, host string, port int, url, outFile string) (Result, error) {
 	tabCtx, cancelTab := chromedp.NewContext(browserCtx)
 	defer cancelTab()
-	ctx, cancel := context.WithTimeout(tabCtx, opt.PageTimeout)
+	// the page load, then twice the render wait, then the analysis and the screenshot
+	ctx, cancel := context.WithTimeout(tabCtx, opt.PageTimeout+2*opt.RenderWait+10*time.Second)
 	defer cancel()
 	defer context.AfterFunc(stopCtx, cancel)()
+	navCtx, cancelNav := context.WithTimeout(ctx, opt.PageTimeout)
+	defer cancelNav()
 
 	// No HTTP cache: each user agent must get a fresh answer from the server
 	setup := []chromedp.Action{
@@ -293,14 +298,20 @@ func capture(stopCtx, browserCtx context.Context, opt Options, ws *webState, ua 
 	if err := chromedp.Run(ctx, setup...); err != nil {
 		return Result{}, err
 	}
-	resp, err := chromedp.RunResponse(ctx, chromedp.Navigate(url))
+	resp, err := chromedp.RunResponse(navCtx, chromedp.Navigate(url))
 	if err != nil {
+		return Result{}, err
+	}
+	blank := false
+	if opt.RenderWait > 0 {
+		// wait for the content, then once more (slow API behind the page) before calling it blank
+		blank = !waitRender(ctx, opt.RenderWait) && !waitRender(ctx, opt.RenderWait)
+	} else if err := chromedp.Run(ctx, chromedp.Sleep(800*time.Millisecond)); err != nil { // the former fixed wait
 		return Result{}, err
 	}
 	var title, final, content string
 	var png []byte
 	err = chromedp.Run(ctx,
-		chromedp.Sleep(800*time.Millisecond), // let JS render a bit
 		chromedp.Title(&title),
 		chromedp.Location(&final),
 		chromedp.Evaluate(`document.documentElement ? document.documentElement.outerHTML : ''`, &content),
@@ -314,6 +325,7 @@ func capture(stopCtx, browserCtx context.Context, opt Options, ws *webState, ua 
 		status = int(resp.Status)
 	}
 	var info Result
+	info.Blank = blank
 	if ws != nil {
 		var hs []Header
 		if resp != nil {
@@ -325,6 +337,9 @@ func capture(stopCtx, browserCtx context.Context, opt Options, ws *webState, ua 
 		}
 		info.Tech = detectTech(hs, content, title)
 		info.Tags = pageTags(title, content, final, status, hs, info.Tech)
+		if blank {
+			info.Tags = append(info.Tags, "blank")
+		}
 		info.HeaderIssues = headerIssues(final, hs, content)
 		info.WAF = detectWAF(hs)
 		var resJSON string
@@ -871,6 +886,9 @@ func scanService(ctx, browserCtx context.Context, opt Options, ws *webState, lim
 				extra += "  WAF " + strings.Join(r.WAF, ", ")
 			}
 			logf("[+] %s  %d  %s%s%s", url, r.Status, truncate(r.Title, 60), tag, extra)
+			if r.Blank {
+				logf("[blanc] %s : page toujours vide après %s (application lente, protection anti-robots, page qui attend une action ?) : à vérifier à la main", url, fmtSeconds(2*opt.RenderWait))
+			}
 			if cb.Shot != nil {
 				cb.Shot(r)
 			}
@@ -987,4 +1005,47 @@ func activeEnd(ctx context.Context, logf func(string, ...any), kind, url string,
 		why = "interrompu"
 	}
 	logf("[%s] %s : %s, %d testé(s), %d trouvé(s) en %s", kind, url, why, n, found, fmtDuration(time.Since(t0)))
+}
+
+// renderedJS is true once the page shows something: some text, or at least two visible images /
+// fields / buttons. A JavaScript application (Angular, Vue, React...) is still an empty shell when
+// the load event fires. Same test as core/scan.py (netshot).
+const renderedJS = `(() => {
+  const b = document.body;
+  if (!b) return false;
+  if ((b.innerText || "").replace(/\s+/g, "").length >= 15) return true;
+  let n = 0;
+  for (const el of document.querySelectorAll("img,svg,canvas,video,input,button,iframe,object,embed")) {
+    const r = el.getBoundingClientRect();
+    if (r.width >= 24 && r.height >= 24 && getComputedStyle(el).visibility !== "hidden" && ++n >= 2) return true;
+  }
+  return false;
+})()`
+
+// defaultRenderWait: -render-wait and the interface's « Attente du rendu ».
+const defaultRenderWait = 6 * time.Second
+
+// waitRender waits up to budget for the page to show content, then 0.8 s for the requests it
+// starts and the last paint. Returns true when content showed up.
+func waitRender(ctx context.Context, budget time.Duration) bool {
+	end := time.Now().Add(budget)
+	for {
+		var ok bool
+		if err := chromedp.Run(ctx, chromedp.Evaluate(renderedJS, &ok)); err == nil && ok {
+			break
+		}
+		if ctx.Err() != nil || time.Now().After(end) {
+			return false
+		}
+		select {
+		case <-time.After(250 * time.Millisecond):
+		case <-ctx.Done():
+			return false
+		}
+	}
+	select {
+	case <-time.After(800 * time.Millisecond):
+	case <-ctx.Done():
+	}
+	return true
 }

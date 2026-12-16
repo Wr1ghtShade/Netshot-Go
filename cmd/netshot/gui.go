@@ -49,6 +49,7 @@ type startRequest struct {
 	Concurrency    int      `json:"concurrency"`
 	ConnectTimeout float64  `json:"connect_timeout"`
 	PageTimeout    float64  `json:"page_timeout"`
+	RenderWait     *float64 `json:"render_wait"`
 	Delay          float64  `json:"delay"`
 	UAs            []string `json:"uas"`
 	CustomUA       string   `json:"custom_ua"`
@@ -453,6 +454,7 @@ func (s *guiServer) prepare(req startRequest) ([]string, Options, string, error)
 		Concurrency:    clampInt(req.Concurrency, 1, 200),
 		ConnectTimeout: seconds(clampFloat(req.ConnectTimeout, 0.2, 30)),
 		PageTimeout:    seconds(clampFloat(req.PageTimeout, 1, 120)),
+		RenderWait:     defaultRenderWait,
 		Delay:          seconds(clampFloat(req.Delay, 0, 600)),
 		UAs:            uas,
 		Width:          clampInt(width, 320, 3840),
@@ -475,6 +477,10 @@ func (s *guiServer) prepare(req startRequest) ([]string, Options, string, error)
 		WAFProbe:       req.WAFProbe,
 		CIP:            CIPLimits{IPs: intOr(req.CIPIPs, defaultCIPIPs, 0, 50), Domains: intOr(req.CIPDomains, defaultCIPDomains, 0, 20)},
 	}
+	if req.RenderWait != nil {
+		opt.RenderWait = seconds(clampFloat(*req.RenderWait, 0, 60))
+	}
+
 	if req.Dirs {
 		opt.Dirs = dirWords(nil)
 	}
