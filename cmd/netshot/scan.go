@@ -87,9 +87,10 @@ type Result struct {
 	Banner         string      `json:"banner,omitempty"`
 	Service        string      `json:"service,omitempty"`
 	ServiceVersion string      `json:"service_version,omitempty"`
-	Dir            bool        `json:"dir,omitempty"`               // capture of a folder found by -dirs
-	WAF            []string    `json:"waf,omitempty"`               // WAF / protective CDN seen in headers and cookies
-	WAFProbe       string      `json:"waf_probe,omitempty"`         // verdict of -waf-probe
+	Dir            bool        `json:"dir,omitempty"` // capture of a folder found by -dirs
+	WAF            []string    `json:"waf,omitempty"` // WAF / protective CDN seen in headers and cookies
+	WAFProbe       string      `json:"waf_probe,omitempty"`
+	WordPress      *WPChecks   `json:"wordpress,omitempty"`         // administration of a WordPress site         // verdict of -waf-probe
 	MixedContent   []string    `json:"mixed_content,omitempty"`     // http:// resources on an https page
 	NoSRI          []string    `json:"no_sri,omitempty"`            // third-party scripts / styles without integrity
 	Trackers       []string    `json:"trackers,omitempty"`          // known trackers and third-party services
@@ -940,6 +941,15 @@ func scanService(ctx, browserCtx context.Context, opt Options, ws *webState, lim
 					}
 				}
 			}
+		}
+		// its administration: /wp-admin/, wp-login.php, xmlrpc.php, users of the REST API
+		isWP := false
+		for _, t := range rows[first].Tech {
+			isWP = isWP || t.Name == "WordPress"
+		}
+		if isWP && !opt.Stealth && ctx.Err() == nil {
+			rows[first].WordPress = ws.wpChecks(ctx, baseURL, baseUA, limiter)
+			logf("[wordpress] %s : %s", baseURL, rows[first].WordPress.Summary())
 		}
 	}
 	if first >= 0 && opt.WAFProbe && ctx.Err() == nil {

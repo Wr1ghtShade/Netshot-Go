@@ -62,6 +62,25 @@ func collectRisks(results []Result, exps []*Exposure, tlsResults []TLSResult, ta
 				add("haute", "Secret dans le JavaScript : "+s.Type, s.Where, "Analyse des pages")
 			}
 		}
+		if w := r.WordPress; w != nil {
+			where := r.FinalURL
+			if where == "" {
+				where = r.URL
+			}
+			if w.Login || w.Admin == "accessible" || w.Admin == "redirige vers la connexion" {
+				add("moyenne", "Connexion à l'administration WordPress exposée (wp-admin / wp-login.php)", where, "WordPress")
+			}
+			if w.XMLRPC != "" {
+				t := "XML-RPC WordPress actif"
+				if strings.Contains(w.XMLRPC, "multicall") {
+					t += " (force brute démultipliée par system.multicall)"
+				}
+				add("moyenne", t, where, "WordPress")
+			}
+			if n := len(w.Users); n > 0 {
+				add("moyenne", fmt.Sprintf("Comptes WordPress listés par l'API REST (%d) : %s", n, strings.Join(w.Users[:min(n, 5)], ", ")), where, "WordPress")
+			}
+		}
 		for _, t := range r.Tags {
 			if tr, ok := tagRisk[t]; ok && tr[0] != "info" && !seenTag[svc+t] {
 				seenTag[svc+t] = true

@@ -1075,6 +1075,9 @@ func cardExtras(r Result) string {
 	if r.FaviconHash != "" {
 		out += fmt.Sprintf(`<br><span class="fav">favicon <a href="%s" title="recherche Shodan">%s</a></span>`, e(shodanFaviconURL(r.FaviconHash)), e(r.FaviconHash))
 	}
+	if r.WordPress != nil {
+		out += `<br><span class="hdr">WordPress : ` + e(r.WordPress.Summary()) + `</span>`
+	}
 	if len(r.HeaderIssues) > 0 {
 		out += fmt.Sprintf(`<br><span class="hdr" title="%s">⚠ %d en-tête(s) / cookie(s) à revoir</span>`,
 			e(strings.Join(r.HeaderIssues, "\n")), len(r.HeaderIssues))

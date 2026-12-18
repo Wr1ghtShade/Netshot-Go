@@ -16,8 +16,10 @@ import (
 	_ "embed"
 	"fmt"
 	"html"
+	"io"
 	"math/rand"
 	"net"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
@@ -273,6 +275,113 @@ var (
 	locRx     = regexp.MustCompile(`<loc>\s*([^<\s]+)\s*</loc>`)
 	contactRx = regexp.MustCompile(`(?im)^contact\s*:`)
 )
+
+// WPChecks: is the WordPress administration reachable? (-files not needed: WordPress seen is enough)
+type WPChecks struct {
+	Admin  string   `json:"admin"`  // state of /wp-admin/
+	Login  bool     `json:"login"`  // wp-login.php form exposed
+	XMLRPC string   `json:"xmlrpc"` // "", "actif", "actif (system.multicall)"
+	Users  []string `json:"users"`  // slugs listed by the REST API
+}
+
+var wpSlugRx = regexp.MustCompile(`"slug"\s*:\s*"([^"]{1,60})"`)
+
+// rawRequest: one request without following redirects beyond maxRedirects -> status, Location, body.
+func (w *webState) rawRequest(ctx context.Context, method, rawURL, ua, body string, maxRedirects int) (int, string, string, error) {
+	var rd io.Reader
+	if body != "" {
+		rd = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, rd)
+	if err != nil {
+		return 0, "", "", err
+	}
+	if ua == "" {
+		ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+	}
+	req.Header.Set("User-Agent", ua)
+	if body != "" {
+		req.Header.Set("Content-Type", "text/xml")
+	}
+	client := *w.client
+	client.CheckRedirect = func(_ *http.Request, via []*http.Request) error {
+		if len(via) > maxRedirects {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, "", "", err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	return resp.StatusCode, resp.Header.Get("Location"), string(b), nil
+}
+
+// wpChecks: /wp-admin/, wp-login.php, xmlrpc.php, users of the REST API (4 requests at most).
+// Same rules as core/webinfo.py (netshot).
+func (w *webState) wpChecks(ctx context.Context, base, ua string, limiter *rateLimiter) *WPChecks {
+	out := &WPChecks{}
+	req := func(method, path, body string, redirects int) (int, string, string, bool) {
+		if limiter.wait(ctx) != nil {
+			return 0, "", "", false
+		}
+		st, loc, b, err := w.rawRequest(ctx, method, joinURL(base, path), ua, body, redirects)
+		return st, loc, b, err == nil
+	}
+	if st, loc, b, ok := req(http.MethodGet, "wp-admin/", "", 0); ok {
+		switch {
+		case st >= 301 && st <= 308 && strings.Contains(loc, "wp-login.php"):
+			out.Admin = "redirige vers la connexion"
+		case st == 200 && (strings.Contains(b, "wp-login") || strings.Contains(b, "user_login") || strings.Contains(b, "wp-admin")):
+			out.Admin = "accessible"
+		case st == 401:
+			out.Admin = "protégé par authentification HTTP"
+		case st == 403 || st == 404 || st == 410:
+			out.Admin = fmt.Sprintf("bloqué (%d)", st)
+		}
+	}
+	if st, _, b, ok := req(http.MethodGet, "wp-login.php", "", 2); ok {
+		out.Login = st == 200 && (strings.Contains(b, `name="log"`) || strings.Contains(b, "user_login"))
+	}
+	if st, _, b, ok := req(http.MethodPost, "xmlrpc.php", `<?xml version="1.0"?><methodCall><methodName>system.listMethods</methodName><params></params></methodCall>`, 0); ok &&
+		st == 200 && strings.Contains(b, "<methodResponse") {
+		out.XMLRPC = "actif"
+		if strings.Contains(b, "system.multicall") {
+			out.XMLRPC = "actif (system.multicall)"
+		}
+	}
+	if st, _, b, ok := req(http.MethodGet, "wp-json/wp/v2/users?per_page=100", "", 2); ok && st == 200 {
+		for _, m := range wpSlugRx.FindAllStringSubmatch(b, -1) {
+			if !containsStr(out.Users, m[1]) && len(out.Users) < 50 {
+				out.Users = append(out.Users, m[1])
+			}
+		}
+	}
+	return out
+}
+
+// Summary: one line for the journal and the report.
+func (c *WPChecks) Summary() string {
+	var parts []string
+	if c.Admin != "" {
+		parts = append(parts, "/wp-admin/ "+c.Admin)
+	}
+	if c.Login {
+		parts = append(parts, "wp-login.php exposé")
+	}
+	if c.XMLRPC != "" {
+		parts = append(parts, "xmlrpc.php "+c.XMLRPC)
+	}
+	if n := len(c.Users); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d compte(s) listé(s) par l'API REST : %s", n, strings.Join(c.Users[:min(n, 10)], ", ")))
+	}
+	if len(parts) == 0 {
+		return "administration non trouvée"
+	}
+	return strings.Join(parts, " ; ")
+}
 
 // wpVersionProbe: WordPress without a version on its page: RSS feed, then wp-links-opml.php
 // (2 requests at most). Returns the version and the path that gave it.
