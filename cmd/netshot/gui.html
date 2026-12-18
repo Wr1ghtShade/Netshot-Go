@@ -190,6 +190,7 @@ input.sw:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; 
 .ua-buttons button { background: none; border: 0; padding: 0; color: var(--accent); font-size: 12px; font-weight: 600; }
 .ua-buttons button:hover { text-decoration: underline; }
 #custom-ua { margin-top: 8px; }
+.ua-random { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; color: var(--muted); cursor: pointer; }
 /* Folded settings: a summary line, the fields below once opened */
 details.fold > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; }
 details.fold > summary::-webkit-details-marker { display: none; }
@@ -370,6 +371,7 @@ table.leaks td { white-space: nowrap; }
               </div>
               <div id="ua-list"></div>
               <input type="text" id="custom-ua" placeholder="UA personnalisé (optionnel)" aria-label="UA personnalisé">
+              <label class="ua-random"><input type="checkbox" id="ua-random"> Un UA au hasard par service (au lieu d'une capture par UA)</label>
             </div>
           </section>
         </div>
@@ -1111,9 +1113,11 @@ document.querySelectorAll(".ua-buttons button").forEach(b => b.onclick = () => {
   countUAs();
 });
 
+$("ua-random").addEventListener("change", countUAs);
 function countUAs() {
   const n = document.querySelectorAll("#ua-list input:checked").length;
-  $("ua-count").textContent = n ? `${n} sélectionné${n > 1 ? "s" : ""}` : "UA du navigateur";
+  $("ua-count").textContent = (n ? `${n} sélectionné${n > 1 ? "s" : ""}` : "UA du navigateur")
+    + (n > 1 && $("ua-random").checked ? ", 1 au hasard par service" : "");
 }
 
 // Highlights the preset chip that matches the ports field
@@ -1190,6 +1194,7 @@ async function start(confirmed) {
     delay: parseFloat($("delay").value) || 0,
     uas: [...document.querySelectorAll("#ua-list input:checked")].map(cb => cb.value),
     custom_ua: $("custom-ua").value,
+    ua_random: $("ua-random").checked,
     output: $("output").value,
     resolution: $("resolution").value,
     enrich: $("enrich").checked,

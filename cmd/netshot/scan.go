@@ -33,6 +33,7 @@ type Options struct {
 	RenderWait     time.Duration // -render-wait: see waitRender; 0 = the former fixed 0.8 s
 	Delay          time.Duration // minimum time between two page loads
 	UAs            []UA
+	UARandom       bool // -ua-random: one user agent drawn at random per service instead of one capture per UA
 	Width, Height  int
 	Output         string
 	Browser        string // path to msedge/chrome; empty = auto-detect
@@ -849,7 +850,12 @@ func scanService(ctx, browserCtx context.Context, opt Options, ws *webState, lim
 	if opt.Analyze {
 		analysis = ws
 	}
-	for _, ua := range opt.UAs {
+	// -ua-random: one user agent drawn at random per service (page, files, folders, WAF probe)
+	svcUAs := opt.UAs
+	if opt.UARandom && len(svcUAs) > 1 {
+		svcUAs = []UA{svcUAs[rand.Intn(len(svcUAs))]}
+	}
+	for _, ua := range svcUAs {
 		suffix, tag := "", ""
 		if ua.Name != "default" {
 			suffix, tag = "_"+safeName(ua.Name), "  ("+ua.Name+")"

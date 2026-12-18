@@ -156,6 +156,7 @@ netshot.exe 10.0.0.0/24 -tls-scan                 # scan puis analyse TLS des se
 | `-render-wait` | après le chargement, attente max. (s) que la page affiche du contenu (applications JavaScript), puis une seconde fois avant de la marquer « page blanche » ; `0` = 0,8 s fixes. Interface : Réglages avancés > « Attente du rendu (s) » | `6` |
 | `-d` | secondes minimum entre deux captures | `0` (pas de limite) |
 | `-u` | user agent : nom, `browsers`, `bots`, `all` ou chaîne libre (répétable) | UA du navigateur |
+| `-ua-random` | avec plusieurs user agents : un seul, tiré au hasard **par service** (page, fichiers, dossiers, sonde WAF), au lieu d'une capture par UA ; moins de requêtes, empreinte variée. Interface : case « Un UA au hasard par service » sous les UA | inactif |
 | `-list-ua` | liste les UA intégrés | - |
 | `-version` | affiche la version de NetShot | - |
 | `-ct DOMAINE` | ajoute aux cibles les sous-domaines trouvés par les sources passives (répétable) | - |

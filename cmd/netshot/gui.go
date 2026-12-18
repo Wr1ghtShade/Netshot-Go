@@ -52,6 +52,7 @@ type startRequest struct {
 	RenderWait     *float64 `json:"render_wait"`
 	Delay          float64  `json:"delay"`
 	UAs            []string `json:"uas"`
+	UARandom       bool     `json:"ua_random"`
 	CustomUA       string   `json:"custom_ua"`
 	Output         string   `json:"output"`
 	Resolution     string   `json:"resolution"` // "1920x1080"
@@ -457,6 +458,7 @@ func (s *guiServer) prepare(req startRequest) ([]string, Options, string, error)
 		RenderWait:     defaultRenderWait,
 		Delay:          seconds(clampFloat(req.Delay, 0, 600)),
 		UAs:            uas,
+		UARandom:       req.UARandom,
 		Width:          clampInt(width, 320, 3840),
 		Height:         clampInt(height, 240, 2160),
 		Output:         filepath.Join(base, scanFolderName(req.Targets, time.Now())),

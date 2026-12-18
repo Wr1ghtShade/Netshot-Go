@@ -119,9 +119,14 @@ func writeReports(results []Result, exposures []*Exposure, tlsResults []TLSResul
 		}
 		return out
 	}
+	showUA := false // -ua-random: one card per service, but say which user agent was drawn
 	for _, g := range groups {
 		multiUA = multiUA || len(samePage(g)) > 1
+		for _, r := range samePage(g) {
+			showUA = showUA || (r.UA != "" && r.UA != "default")
+		}
 	}
+	showUA = showUA || multiUA
 
 	e := html.EscapeString
 	// host (name or IP) -> exposures of its IPs
@@ -177,7 +182,7 @@ func writeReports(results []Result, exposures []*Exposure, tlsResults []TLSResul
 				dup = " dup"
 			}
 			ua := ""
-			if multiUA {
+			if showUA {
 				ua = fmt.Sprintf(`<span class="ua">%s</span> `, e(r.UA))
 			}
 			size := ""

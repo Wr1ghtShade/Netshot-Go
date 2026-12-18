@@ -53,7 +53,8 @@ func main() {
 	pageTimeout := fs.Float64("page-timeout", 15, "page load timeout in seconds")
 	renderWait := fs.Float64("render-wait", defaultRenderWait.Seconds(), "after the load, wait up to this many seconds for the page to show content (JavaScript applications), then once more before marking it blank; 0: fixed 0.8 s")
 	delay := fs.Float64("d", 0, "minimum seconds between two page loads, e.g. 2 (0 = no limit)")
-	fs.Var(&uas, "u", "user agent: name from -list-ua, browsers, bots, all, or a literal string (repeatable)")
+	fs.Var(&uas, "u", "user agent: name from -list-ua, browsers, bots, all, or a literal string (repeatable; one capture per user agent, or one drawn at random per service with -ua-random)")
+	uaRandom := fs.Bool("ua-random", false, "with several user agents: one drawn at random per service (page, files, folders, WAF probe) instead of one capture per user agent; fewer requests, varied footprint")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	listUA := fs.Bool("list-ua", false, "list the built-in user agents and exit")
 	width := fs.Int("width", 1920, "viewport width")
@@ -258,6 +259,7 @@ func main() {
 		RenderWait:     seconds(max(0, *renderWait)),
 		Delay:          seconds(*delay),
 		UAs:            uaList,
+		UARandom:       *uaRandom,
 		Width:          *width,
 		Height:         *height,
 		Output:         *output,
