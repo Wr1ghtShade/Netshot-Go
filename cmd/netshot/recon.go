@@ -274,6 +274,22 @@ var (
 	contactRx = regexp.MustCompile(`(?im)^contact\s*:`)
 )
 
+// wpVersionProbe: WordPress without a version on its page: RSS feed, then wp-links-opml.php
+// (2 requests at most). Returns the version and the path that gave it.
+func (w *webState) wpVersionProbe(ctx context.Context, base, ua string) (string, string) {
+	for _, p := range []struct {
+		path string
+		rx   *regexp.Regexp
+	}{{"feed/", wpFeedRx}, {"wp-links-opml.php", wpOPMLRx}} {
+		if st, _, body, err := w.get(ctx, joinURL(base, p.path), ua, 3, maxRead); err == nil && st == 200 {
+			if m := p.rx.FindSubmatch(body); m != nil {
+				return string(m[1]), p.path
+			}
+		}
+	}
+	return "", ""
+}
+
 func (w *webState) wellKnown(ctx context.Context, base, ua string) *WellKnown {
 	out := &WellKnown{}
 	if st, ctype, body, err := w.get(ctx, joinURL(base, "robots.txt"), ua, 2, maxRead); err == nil && (st == 200 || st == 206) &&

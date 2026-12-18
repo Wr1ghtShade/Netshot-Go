@@ -924,6 +924,23 @@ func scanService(ctx, browserCtx context.Context, opt Options, ws *webState, lim
 		if w := rows[first].WellKnown; w != nil && len(w.Robots) > 0 {
 			logf("[robots] %srobots.txt : %d chemin(s)", baseURL, len(w.Robots))
 		}
+		// WordPress with its version hidden on the page: RSS feed / wp-links-opml.php (not in stealth)
+		hidden := false
+		for _, t := range rows[first].Tech {
+			hidden = hidden || (t.Name == "WordPress" && t.Version == "")
+		}
+		if hidden && !opt.Stealth && limiter.wait(ctx) == nil {
+			if v, src := ws.wpVersionProbe(ctx, baseURL, baseUA); v != "" {
+				logf("[wordpress] %s : version %s (%s)", baseURL, v, src)
+				for i := range rows {
+					for j := range rows[i].Tech {
+						if rows[i].Tech[j].Name == "WordPress" && rows[i].Tech[j].Version == "" {
+							rows[i].Tech[j].Version = v
+						}
+					}
+				}
+			}
+		}
 	}
 	if first >= 0 && opt.WAFProbe && ctx.Err() == nil {
 		if limiter.wait(ctx) == nil {

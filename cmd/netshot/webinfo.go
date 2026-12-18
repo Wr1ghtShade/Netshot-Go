@@ -163,7 +163,92 @@ func cookieList(hs []Header) []cookieInfo {
 }
 
 func detectTech(hs []Header, page, title string) []Tech {
-	return detectWith(techRules, hs, page, title)
+	return wordpressDetails(detectWith(techRules, hs, page, title), page)
+}
+
+// --- WordPress: core version, plugins and theme ----------------------------------------------
+
+var (
+	// files of the WordPress core whose ?ver= is the WordPress version (jQuery & co. have their own)
+	wpCoreRx  = regexp.MustCompile(`/wp-includes/(?:css/dist/block-library/style|js/wp-emoji-release|js/wp-embed|css/dashicons|js/comment-reply|css/admin-bar)(?:\.min)?\.(?:css|js)\?ver=(\d+\.\d+(?:\.\d+)?)`)
+	wpAssetRx = regexp.MustCompile(`(?i)/wp-content/(plugins|themes)/([a-z0-9][a-z0-9_.-]*)/([^"'\s<>)]*)`)
+	wpVerRx   = regexp.MustCompile(`[?&](?:ver|version)=(\d+(?:\.\d+){0,3})`)
+	wpFeedRx  = regexp.MustCompile(`(?i)<generator>\s*https?://wordpress\.org/\?v=(\d+\.\d+(?:\.\d+)?)`)
+	wpOPMLRx  = regexp.MustCompile(`(?i)generator="WordPress/(\d+\.\d+(?:\.\d+)?)"`)
+	wpKinds   = map[string][2]string{"plugins": {"Extension WordPress", "wp-plugin"}, "themes": {"Thème WordPress", "wp-theme"}}
+)
+
+// mostCommon returns the values by decreasing count (ties: alphabetical).
+func mostCommon(c map[string]int) []string {
+	out := make([]string, 0, len(c))
+	for k := range c {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if c[out[i]] != c[out[j]] {
+			return c[out[i]] > c[out[j]]
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
+// wordpressDetails: WordPress seen: its version from the ?ver= of the core files when the generator
+// tag is hidden, and one entry per plugin / theme named in the page's paths, with its ?ver= version.
+// No request: everything comes from the page already loaded. Same rules as core/webinfo.py.
+func wordpressDetails(found []Tech, page string) []Tech {
+	wp := -1
+	for i, t := range found {
+		if t.Name == "WordPress" {
+			wp = i
+		}
+	}
+	if wp < 0 {
+		return found
+	}
+	if found[wp].Version == "" {
+		c := map[string]int{}
+		for _, m := range wpCoreRx.FindAllStringSubmatch(page, -1) {
+			c[m[1]]++
+		}
+		if v := mostCommon(c); len(v) > 0 {
+			found[wp].Version = v[0]
+		}
+	}
+	type asset struct{ kind, slug string }
+	assets := map[asset]map[string]int{}
+	for _, m := range wpAssetRx.FindAllStringSubmatch(page, -1) {
+		a := asset{strings.ToLower(m[1]), strings.ToLower(m[2])}
+		if assets[a] == nil {
+			assets[a] = map[string]int{}
+		}
+		if v := wpVerRx.FindStringSubmatch(m[3]); v != nil {
+			assets[a][v[1]]++
+		}
+	}
+	keys := make([]asset, 0, len(assets))
+	for a := range assets {
+		keys = append(keys, a)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].kind != keys[j].kind {
+			return keys[i].kind < keys[j].kind
+		}
+		return keys[i].slug < keys[j].slug
+	})
+	core := found[wp].Version
+	for _, a := range keys {
+		version := ""
+		for _, v := range mostCommon(assets[a]) {
+			if v != core { // a file enqueued without its own version gets the WordPress one
+				version = v
+				break
+			}
+		}
+		k := wpKinds[a.kind]
+		found = append(found, Tech{Name: k[0] + " " + a.slug, Version: version, CPEs: []string{k[1] + ":" + a.slug}})
+	}
+	return found
 }
 
 // detectWith applies a list of rules (technologies, WAF) to a page.
@@ -742,6 +827,61 @@ func nvdCVEs(ctx context.Context, product, version, key string, cache map[string
 	return out, nil
 }
 
+// wpLookupMax: WordPress plugins / themes looked up in NVD per scan (each costs one or two requests).
+const wpLookupMax = 20
+
+// wpCPE: "wp-plugin:contact-form-7" -> NVD vendor:product of that WordPress plugin / theme (CPE
+// dictionary, target software "wordpress"), or "" when NVD does not know it.
+func wpCPE(ctx context.Context, marker, key string) string {
+	_, slug, _ := strings.Cut(marker, ":")
+	product := strings.Trim(regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(strings.ToLower(slug), "_"), "_")
+	var headers map[string]string
+	if key != "" {
+		headers = map[string]string{"apiKey": key}
+	}
+	fetch := func(u string) []string {
+		var res struct {
+			Products []struct {
+				CPE struct {
+					Name string `json:"cpeName"`
+				} `json:"cpe"`
+			} `json:"products"`
+		}
+		if getJSON(ctx, "nvd", u, headers, &res) != nil {
+			return nil
+		}
+		var out []string
+		for _, p := range res.Products {
+			out = append(out, p.CPE.Name)
+		}
+		return out
+	}
+	pick := func(names []string, loose bool) string {
+		c := map[string]int{}
+		for _, n := range names {
+			parts := strings.Split(cpeSplitRx.ReplaceAllString(n, "$1\x00"), "\x00")
+			if len(parts) <= 10 || !strings.EqualFold(parts[10], "wordpress") {
+				continue
+			}
+			vendor, prod := strings.ToLower(parts[3]), strings.ToLower(parts[4])
+			// loose: "elementor" is elementor:elementor_website_builder in NVD
+			if prod == product || (loose && (strings.HasPrefix(prod, product+"_") || vendor == product)) {
+				c[parts[3]+":"+parts[4]]++
+			}
+		}
+		if v := mostCommon(c); len(v) > 0 {
+			return v[0]
+		}
+		return ""
+	}
+	base := "https://services.nvd.nist.gov/rest/json/cpes/2.0"
+	if best := pick(fetch(base+"?cpeMatchString="+strings.ReplaceAll(url.QueryEscape("cpe:2.3:a:*:"+product), "%3A", ":")+"&resultsPerPage=200"), false); best != "" {
+		return best
+	}
+	// not under that exact product name: keyword search, WordPress products only
+	return pick(fetch(base+"?keywordSearch="+url.QueryEscape(strings.ReplaceAll(slug, "-", " "))+"&resultsPerPage=200"), true)
+}
+
 // lookupTechCVEs fills Vulns for every versioned technology with a CPE, then ranks with KEV / EPSS.
 func lookupTechCVEs(ctx context.Context, inv []*TechEntry, keys Keys, logf func(string, ...any)) {
 	key := keys.get("nvd")
@@ -758,6 +898,53 @@ func lookupTechCVEs(ctx context.Context, inv []*TechEntry, keys Keys, logf func(
 	note := " (sans clé : ~7 s par requête)"
 	if key != "" {
 		pause, note = 700*time.Millisecond, ""
+	}
+	// WordPress plugins and themes: their NVD product name first (CPE dictionary)
+	var wp []*TechEntry
+	for _, e := range todo {
+		if strings.HasPrefix(e.CPEs[0], "wp-plugin:") || strings.HasPrefix(e.CPEs[0], "wp-theme:") {
+			wp = append(wp, e)
+		}
+	}
+	if len(wp) > 0 {
+		more := ""
+		if len(wp) > wpLookupMax {
+			more = fmt.Sprintf(" (les %d premiers)", wpLookupMax)
+		}
+		logf("[cve] %d extension(s) / thème(s) WordPress versionnés : recherche de leur nom dans NVD%s", len(wp), more)
+	}
+	names := map[string]string{}
+	for i, e := range wp {
+		marker := e.CPEs[0]
+		if _, ok := names[marker]; !ok {
+			if ctx.Err() != nil {
+				return
+			}
+			names[marker] = ""
+			if i < wpLookupMax {
+				names[marker] = wpCPE(ctx, marker, key)
+				select {
+				case <-time.After(pause):
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+		e.CPEs = nil
+		if names[marker] != "" {
+			e.CPEs = []string{names[marker]}
+		} else if i < wpLookupMax {
+			logf("[cve] %s : inconnu de NVD (WPScan est plus complet pour les extensions)", e.Label())
+		}
+	}
+	kept := todo[:0]
+	for _, e := range todo {
+		if len(e.CPEs) > 0 {
+			kept = append(kept, e)
+		}
+	}
+	if todo = kept; len(todo) == 0 {
+		return
 	}
 	products := map[string]bool{}
 	for _, e := range todo {

@@ -98,3 +98,28 @@ func TestCPEAffects(t *testing.T) {
 		t.Error("comparaison de versions")
 	}
 }
+
+// WordPress with its generator hidden: version from the core files, plugins and theme from the paths.
+func TestWordPressDetails(t *testing.T) {
+	page := `<link rel=stylesheet href="https://x.fr/wp-includes/css/dist/block-library/style.min.css?ver=6.7.1">
+<script src="/wp-includes/js/jquery/jquery.min.js?ver=3.7.1"></script>
+<link href="/wp-content/plugins/contact-form-7/includes/css/styles.css?ver=5.9.8">
+<script src="/wp-content/plugins/akismet/x.js?ver=6.7.1"></script>
+<link href="/wp-content/themes/astra/style.min.css?ver=4.8.3">`
+	got := map[string]Tech{}
+	for _, x := range detectTech(nil, page, "") {
+		got[x.Name] = x
+	}
+	if got["WordPress"].Version != "6.7.1" {
+		t.Errorf("WordPress : %+v", got["WordPress"])
+	}
+	if x := got["Extension WordPress contact-form-7"]; x.Version != "5.9.8" || x.CPEs[0] != "wp-plugin:contact-form-7" {
+		t.Errorf("contact-form-7 : %+v", x)
+	}
+	if x := got["Extension WordPress akismet"]; x.Version != "" { // its ?ver= is the WordPress one
+		t.Errorf("akismet : %+v", x)
+	}
+	if x := got["Thème WordPress astra"]; x.Version != "4.8.3" {
+		t.Errorf("astra : %+v", x)
+	}
+}
